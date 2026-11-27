@@ -11,6 +11,7 @@ SPDX-License-Identifier: AGPL-3.0-or-later
 - Restrict demo content creation to the Personal workspace in both Landlord and Building Mgmt views.
 
 ### Fixed
+- Keep the current base rate selectable when it matches the rent index, so service charges can change while preserving the exact monthly base rent.
 - Label document actions “Open document” (“Dokument öffnen” in German), keeping task statuses translated as “Offen”.
 - Round distributed unit shares to the correct cent on half-cent amounts, and store reversals of zero shares as 0 instead of -0.
 - Calculate booking totals in unit finances, analytics, and the revenue API on PostgreSQL.

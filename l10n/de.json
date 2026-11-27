@@ -99,6 +99,7 @@
     "Base rent manually selected below the rent index range." : "Kaltmiete manuell unterhalb der Mietspiegel-Spanne gewählt.",
     "Rent calculation: rent index {index}/m²; {adjustment}% adjustments applied; range ±{spread}%." : "Mietberechnung: Mietspiegel {index}/m²; {adjustment} % Zu-/Abschläge angewendet; Spannbreite ±{spread} %.",
     "New base rent: {price}/m² × {area} m² = {rent}/month." : "Neue Kaltmiete: {price}/m² × {area} m² = {rent}/Monat.",
+    "Monthly base rent remains {rent}." : "Die monatliche Kaltmiete bleibt bei {rent}.",
     "New service charge: {service}/month; total: {total}/month." : "Neue Nebenkosten: {service}/Monat; Gesamtmiete: {total}/Monat.",
 
     "Rent can only be adjusted by 20% within 3 years." : "Die Miete darf innerhalb von 3 Jahren nur um 20 % angepasst werden.",

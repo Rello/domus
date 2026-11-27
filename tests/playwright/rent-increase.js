@@ -26,7 +26,11 @@ const {chromium} = require('playwright');
                 Domus.Api.getUnits = async () => [{id: 2, label: 'Apartment'}];
                 Domus.Api.getPartners = async () => [];
                 window.conditionWrites = 0;
-                Domus.Api.changeTenancyConditions = async () => { conditionWrites++; return tenancy; };
+                Domus.Api.changeTenancyConditions = async (id, data) => {
+                    conditionWrites++;
+                    window.lastConditionChange = {id, baseRent: data.baseRent, serviceCharge: data.serviceCharge};
+                    return tenancy;
+                };
                 window.costRows = [{year: new Date().getFullYear() - 1, allocableCosts: 1700, isProvisional: true}, {year: new Date().getFullYear(), allocableCosts: 9999}];
                 Domus.Api.getUnitStatistics = async () => {
                     if (window.failCosts) throw new Error('Cost failure');
@@ -126,7 +130,7 @@ const {chromium} = require('playwright');
             assert.equal(await selected.inputValue(), '10.50');
             await page.locator('#rent-limit').fill('15');
 
-            for (const value of ['', '-1', '0']) {
+            for (const value of ['', '-1']) {
                 await page.locator('#rent-limit').fill(value);
                 assert.equal(await selected.isDisabled(), true);
                 assert.equal(await page.locator('#rent-continue').isDisabled(), true);
@@ -256,7 +260,37 @@ const {chromium} = require('playwright');
                 assert.equal(explanation.split('Rent calculation:').length, 2);
                 await conditions.locator('#domus-tenancy-cancel').click();
             }
-            await page.evaluate(() => { failCosts = true; });
+            for (const [monthlyRent, index] of [[1212.24, '15.15'], [1211.76, '15.154']]) {
+                await page.evaluate(rent => { tenancy.baseRent = rent; }, monthlyRent);
+                await page.locator('#domus-tenancy-rent-increase').click();
+                await page.waitForFunction(() => document.querySelector('#rent-year').textContent === '1980');
+                await page.locator('#rent-index').fill(index);
+                assert.equal(await page.locator('#rent-current').innerText(), await page.locator('#rent-mean').innerText());
+                assert.match(await page.locator('#rent-range').innerText(), /^€\s*15[.,]15\s*–/);
+                assert.equal(await selected.getAttribute('min'), '15.15');
+                assert.equal(await selected.inputValue(), '15.15');
+                assert.equal(await page.locator('#rent-letter').isDisabled(), true);
+                await selected.fill('15.16');
+                assert.equal(await page.locator('#rent-letter').isEnabled(), true);
+                await page.locator('#rent-spread').fill('0');
+                assert.equal(await selected.inputValue(), '15.15');
+                assert.equal(await selected.getAttribute('max'), '15.15');
+                await page.locator('#rent-limit').fill('0');
+                await page.locator('#rent-service-selected').fill('160');
+                assert.match(await page.locator('#rent-increase').innerText(), /60[.,]00/);
+                await page.locator('#rent-continue').click();
+                await conditions.waitFor();
+                assert.equal(await conditions.locator('[name="baseRent"]').inputValue(), String(monthlyRent));
+                assert.equal(await conditions.locator('[name="serviceCharge"]').inputValue(), '160');
+                assert.match(await conditions.locator('[name="conditions"]').inputValue(), /Monthly base rent remains/);
+                await conditions.getByRole('button', {name: 'Save', exact: true}).click();
+                await conditions.waitFor({state: 'hidden'});
+                assert.deepEqual(await page.evaluate(() => lastConditionChange), {
+                    id: 1, baseRent: String(monthlyRent), serviceCharge: '160'
+                });
+                await page.locator('#domus-tenancy-rent-increase').waitFor();
+            }
+            await page.evaluate(() => { tenancy.baseRent = 632; failCosts = true; });
             await page.locator('#domus-tenancy-rent-increase').click();
             assert.equal(await page.locator('#rent-limit').inputValue(), '15');
             await page.locator('#rent-limit').fill('20');
@@ -298,6 +332,6 @@ const {chromium} = require('playwright');
             assert.deepEqual(errors, []);
             await page.close();
         }
-        console.log('PASS rent increase calculations, limits, invalid inputs, load retry, permissions and responsive dialog');
+        console.log('PASS rent increase calculations, service-charge-only changes, limits, invalid inputs, load retry, permissions and responsive dialog');
     } finally { await browser.close(); }
 })().catch(error => { console.error(error); process.exit(1); });

@@ -1028,14 +1028,16 @@
                 const input = element(name);
                 return input.value.trim() !== '' && input.validity.valid ? input.valueAsNumber : NaN;
             };
+            const roundRate = value => Math.round((value + 1e-9) * 100) / 100;
             function update() {
                 calculatedConditions = null;
                 letterValues = null;
                 if (element('letter')) element('letter').disabled = true;
                 element('continue').disabled = true;
                 const current = rent / area;
+                const currentRate = roundRate(current);
                 const hasSource = Number.isFinite(current) && rent > 0 && area > 0;
-                show('current', hasSource ? currency(current) : '—');
+                show('current', hasSource ? currency(currentRate) : '—');
                 const limit = number('limit');
                 const cap = current * (1 + limit / 100);
                 const validLimit = Number.isFinite(cap) && Number.isFinite(limit);
@@ -1045,12 +1047,15 @@
                 const lower = mean * (1 - spread);
                 const upper = mean * (1 + spread);
                 const valid = Number.isFinite(lower) && Number.isFinite(upper) && mean > 0;
-                for (const [name, value] of [['lower', lower], ['mean', mean], ['upper', upper]]) show(name, valid ? currency(value) : '—');
-                // Selectable prices use whole cents; never round the cap upwards.
-                const maximum = Math.floor((Math.min(upper, cap) + 1e-9) * 100) / 100;
-                const minimum = Math.min(maximum, Math.ceil((Math.max(lower, current) - 1e-9) * 100) / 100);
+                for (const [name, value] of [['lower', lower], ['mean', mean], ['upper', upper]]) show(name, valid ? currency(roundRate(value)) : '—');
+                // The displayed current rate represents the exact existing monthly rent.
+                const canKeepRent = currentRate >= roundRate(lower) && currentRate <= roundRate(upper);
+                // Only actual increases must fit under the unrounded cap.
+                const increaseMaximum = Math.floor((Math.min(upper, cap) + 1e-9) * 100) / 100;
+                const maximum = canKeepRent ? Math.max(increaseMaximum, currentRate) : increaseMaximum;
+                const minimum = canKeepRent ? currentRate : Math.min(maximum, Math.ceil((Math.max(lower, current) - 1e-9) * 100) / 100);
                 const singleValue = minimum === maximum;
-                const possible = hasSource && valid && validLimit && maximum >= minimum && maximum > current;
+                const possible = hasSource && valid && validLimit && (canKeepRent || maximum > current);
                 const selected = element('selected');
                 selected.disabled = !possible;
                 show('range', possible ? (singleValue ? currency(maximum) : currency(minimum) + ' – ' + currency(maximum)) : '—');
@@ -1061,12 +1066,13 @@
                 show('increase', '—');
                 show('combined-total', '—');
                 if (!possible) { selected.value = ''; selectedManually = false; return; }
-                selected.min = (singleValue ? Math.ceil((current - 1e-9) * 100) / 100 : minimum).toFixed(2);
+                selected.min = (singleValue && !canKeepRent ? Math.ceil((current - 1e-9) * 100) / 100 : minimum).toFixed(2);
                 selected.max = maximum.toFixed(2);
                 selected.step = '0.01';
                 if (!selectedManually) {
                     const suggested = Math.floor((Math.min(mean, cap) + 1e-9) * 100) / 100;
-                    selected.value = suggested > current ? suggested.toFixed(2) : '';
+                    const suggestCurrent = canKeepRent && (roundRate(mean) === currentRate || singleValue);
+                    selected.value = suggestCurrent ? currentRate.toFixed(2) : suggested > current ? suggested.toFixed(2) : '';
                 }
                 const price = number('selected');
                 if (!Number.isFinite(price)) {
@@ -1075,35 +1081,41 @@
                 }
                 const service = number('service-selected');
                 if (Number.isFinite(service)) {
-                    const monthlyBase = Math.round((price * area + Number.EPSILON) * 100) / 100;
+                    const keepsCurrent = canKeepRent && price === currentRate;
+                    const monthlyBase = keepsCurrent ? rent : Math.round((price * area + Number.EPSILON) * 100) / 100;
                     const combined = Math.round((monthlyBase + service) * 100) / 100;
                     if (!Number.isFinite(monthlyBase) || !Number.isFinite(combined)) return;
                     const formatNumber = value => Domus.Utils.formatNumber(value, { minimumFractionDigits: 0, maximumFractionDigits: 2 });
-                    const reason = Math.abs(price - maximum) < 0.000001 && cap <= upper
-                        ? t('domus', 'Base rent capped by the {limit}% increase limit.', {limit: formatNumber(limit)})
-                        : price >= lower && price <= upper
-                            ? t('domus', 'Base rent within the rent index range.')
-                            : t('domus', 'Base rent manually selected below the rent index range.');
-                    const calculationNote = [
+                    const calculationNotes = [
                         t('domus', 'Rent calculation: rent index {index}/m²; {adjustment}% adjustments applied; range ±{spread}%.', {
                             index: currency(number('index')), adjustment: formatNumber(number('adjustment')), spread: formatNumber(number('spread'))
-                        }),
-                        reason,
-                        t('domus', 'New base rent: {price}/m² × {area} m² = {rent}/month.', {
-                            price: currency(price), area: formatNumber(area), rent: currency(monthlyBase)
-                        }),
-                        t('domus', 'New service charge: {service}/month; total: {total}/month.', {
-                            service: currency(service), total: currency(combined)
                         })
-                    ].join('\n');
+                    ];
+                    if (keepsCurrent) {
+                        calculationNotes.push(t('domus', 'Monthly base rent remains {rent}.', {rent: currency(rent)}));
+                    } else {
+                        const reason = Math.abs(price - maximum) < 0.000001 && cap <= upper
+                            ? t('domus', 'Base rent capped by the {limit}% increase limit.', {limit: formatNumber(limit)})
+                            : price >= lower && price <= upper
+                                ? t('domus', 'Base rent within the rent index range.')
+                                : t('domus', 'Base rent manually selected below the rent index range.');
+                        calculationNotes.push(reason, t('domus', 'New base rent: {price}/m² × {area} m² = {rent}/month.', {
+                            price: currency(price), area: formatNumber(area), rent: currency(monthlyBase)
+                        }));
+                    }
+                    calculationNotes.push(t('domus', 'New service charge: {service}/month; total: {total}/month.', {
+                        service: currency(service), total: currency(combined)
+                    }));
                     calculatedConditions = {
                         baseRent: monthlyBase, serviceCharge: service,
-                        conditions: [tenancy.conditions, calculationNote].filter(Boolean).join('\n\n')
+                        conditions: [tenancy.conditions, calculationNotes.join('\n')].filter(Boolean).join('\n\n')
                     };
-                    letterValues = { baseRent: monthlyBase, serviceCharge: service, lower, upper,
-                        index: number('index'), adjustment: number('adjustment'), spread: number('spread'), limit, price,
-                        currentBaseRent: rent, livingArea: area };
-                    if (element('letter')) element('letter').disabled = false;
+                    if (!keepsCurrent) {
+                        letterValues = { baseRent: monthlyBase, serviceCharge: service, lower, upper,
+                            index: number('index'), adjustment: number('adjustment'), spread: number('spread'), limit, price,
+                            currentBaseRent: rent, livingArea: area };
+                        if (element('letter')) element('letter').disabled = false;
+                    }
                     element('continue').disabled = false;
                     show('combined-total', currency(combined));
                     if (Number.isFinite(currentService)) show('increase', currency(combined - rent - currentService));
