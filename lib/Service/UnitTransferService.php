@@ -65,11 +65,11 @@ class UnitTransferService {
     }
 
     public function exportUnitDataset(int $unitId, string $userId): array {
-        $this->assertLegacyUnmapped($userId);
         $unit = $this->unitMapper->findForUser($unitId, $userId);
         if (!$unit) {
             throw new ResourceNotFoundException($this->l10n->t('Unit not found.'));
         }
+
 
         $tenancies = $this->tenancyMapper->findByUser($userId, $unitId);
         $bookings = $this->bookingMapper->findByUser($userId, ['unitId' => $unitId]);
@@ -133,14 +133,35 @@ class UnitTransferService {
             'workflowRuns' => $workflowRunsPayload,
             'taskTemplates' => array_map(fn(TaskTemplate $template) => $template->jsonSerialize(), $taskTemplates),
         ];
-        PersonalArchiveValidation::assertPersonal($payload);
-        $this->audit?->record('unit.exported', $unitId, $userId, null);
+        $teamId = $this->managementContext->activeTeamId();
+        if ($teamId !== null) {
+            // Source provenance only; unit imports always use the selected destination.
+            $payload['teamId'] = $teamId;
+        } else {
+            PersonalArchiveValidation::assertPersonal($payload);
+        }
+        $this->audit?->record('unit.exported', $unitId, $userId, $teamId);
         return $payload;
     }
 
     public function importUnitDataset(array $payload, string $userId, string $role, ?int $propertyId = null): array {
-        // Imported records receive the selected portfolio through TeamScopedMapper.
-        PersonalArchiveValidation::assertPersonal($payload);
+        // Reject unsupported accounting history before folder initialization or any writes.
+        foreach ($this->normalizeRecords($payload['bookings'] ?? []) as $booking) {
+            if (!empty($booking['allocationSnapshot']) || !empty($booking['allocationReversal']) || !empty($booking['sourcePropertyBookingId'])) {
+                throw new \InvalidArgumentException($this->l10n->t('Allocation history cannot be imported as independent unit bookings.'));
+            }
+        }
+        if ($propertyId) {
+            return $this->bookingMapper->withFinancialLocks([$propertyId], [], $userId,
+                fn() => $this->importUnitDatasetLocked($payload, $userId, $role, $propertyId));
+        }
+        return $this->importUnitDatasetLocked($payload, $userId, $role, $propertyId);
+    }
+
+    private function importUnitDatasetLocked(array $payload, string $userId, string $role, ?int $propertyId): array {
+        // Recreate records from explicitly allowed fields below. Source ownership,
+        // catalogue scope and access links never select the destination portfolio;
+        // TeamScopedMapper assigns the authenticated request scope on insertion.
         if (!isset($payload['unit']) || !is_array($payload['unit'])) {
             throw new \InvalidArgumentException($this->l10n->t('Import data is missing.'));
         }
@@ -197,7 +218,7 @@ class UnitTransferService {
             $unit = $this->unitMapper->insert($unit);
 
             $partnerMap = $this->importPartners($this->normalizeRecords($payload['partners'] ?? []), $userId, $now);
-            $tenancyMap = $this->importTenancies($this->normalizeRecords($payload['tenancies'] ?? []), $unit, $userId, $role, $now, $warnings);
+            $tenancyMap = $this->importTenancies($this->normalizeRecords($payload['tenancies'] ?? []), $unit, $userId, $role, $now, $warnings, $payload);
             $this->importPartnerRelations($this->normalizeRecords($payload['partnerRelations'] ?? []), $partnerMap, $tenancyMap, $unit->getId(), $userId, $warnings);
             $this->importBookingYears($this->normalizeRecords($payload['bookingYears'] ?? []), $unit->getId(), $now);
             $bookingMap = $this->importBookings($bookings, $unit->getId(), $propertyId, $userId, $warnings, $now);
@@ -281,7 +302,7 @@ class UnitTransferService {
         return $partnerMap;
     }
 
-    private function importTenancies(array $tenancies, Unit $unit, string $userId, string $role, int $now, array &$warnings): array {
+    private function importTenancies(array $tenancies, Unit $unit, string $userId, string $role, int $now, array &$warnings, array $payload): array {
         $tenancyMap = [];
         foreach ($tenancies as $tenancyData) {
             $startDate = $tenancyData['startDate'] ?? null;
@@ -290,28 +311,36 @@ class UnitTransferService {
                 InputValidation::assertPeriod($startDate, $tenancyData['endDate'], $this->l10n->t('Invalid period definition.'));
             }
 
-            $hasFinancials = !empty($tenancyData['baseRent']) || !empty($tenancyData['serviceCharge']) || !empty($tenancyData['deposit']);
+            // Preserve financial history regardless of the currently selected view.
             $financialPayload = [
                 'baseRent' => $tenancyData['baseRent'] ?? null,
                 'serviceCharge' => $tenancyData['serviceCharge'] ?? null,
                 'deposit' => $tenancyData['deposit'] ?? null,
             ];
-            if ($this->permissionService->isBuildingManagement($role) && $hasFinancials) {
-                $this->addWarning($warnings, $this->l10n->t('Tenancy amounts were cleared for building management import.'));
-                $financialPayload = [
-                    'baseRent' => null,
-                    'serviceCharge' => null,
-                    'deposit' => null,
-                ];
-            }
-            $financialPayload = $this->permissionService->guardTenancyFinancialFields($role, $financialPayload);
             foreach ($financialPayload as $amount) {
                 if ($amount !== null && $amount !== '') {
                     InputValidation::assertMoney($amount, $this->l10n->t('Invalid tenancy amount.'));
                 }
             }
 
+            $type = $tenancyData['assignmentType'] ?? 'tenancy';
+            if (!in_array($type, ['tenancy', 'ownership'], true)) throw new \InvalidArgumentException($this->l10n->t('Invalid assignment type.'));
+            $types = []; $invalid = false;
+            $contacts = array_column($payload['partners'] ?? [], null, 'id');
+            foreach ($payload['partnerRelations'] ?? [] as $relation) {
+                if (($relation['type'] ?? '') !== 'tenancy' || (int)($relation['relationId'] ?? 0) !== (int)($tenancyData['id'] ?? -1)) continue;
+                $contact = $contacts[$relation['partnerId'] ?? 0] ?? null;
+                if (!$contact) { $invalid = true; continue; }
+                $types[] = $contact['partnerType'] ?? '';
+            }
+            if (isset($tenancyData['assignmentType']) && ($invalid || array_diff($types, [$type === 'ownership' ? 'owner' : 'tenant']) !== [] || ($type === 'ownership' && $types === []))) {
+                throw new \InvalidArgumentException($this->l10n->t('Partner type does not match the current role.'));
+            }
+            if ($type === 'ownership') {
+                $financialPayload = $this->permissionService->guardTenancyFinancialFields('buildingMgmt', $financialPayload);
+            }
             $tenancy = new Tenancy();
+            $tenancy->setAssignmentType($type);
             $tenancy->setUserId($userId);
             $tenancy->setUnitId($unit->getId());
             $tenancy->setStartDate($startDate);
@@ -383,6 +412,9 @@ class UnitTransferService {
         $hasSourceBooking = false;
 
         foreach ($bookings as $bookingData) {
+            if (!empty($bookingData['allocationSnapshot']) || !empty($bookingData['allocationReversal']) || !empty($bookingData['sourcePropertyBookingId'])) {
+                throw new \InvalidArgumentException($this->l10n->t('Allocation history cannot be imported as independent unit bookings.'));
+            }
             InputValidation::assertDate($bookingData['date'] ?? null, $this->l10n->t('Invoice date is required.'));
             InputValidation::assertDate($bookingData['deliveryDate'] ?? $bookingData['date'], $this->l10n->t('Delivery date is required.'));
             InputValidation::assertPeriod($bookingData['periodFrom'] ?? $bookingData['date'], $bookingData['periodTo'] ?? $bookingData['date'], $this->l10n->t('Invalid period definition.'));
@@ -638,11 +670,6 @@ class UnitTransferService {
         return $text === '' ? null : $text;
     }
 
-    private function assertLegacyUnmapped(string $userId): void {
-        if ($this->managementContext->activeTeamId() !== null) {
-            throw new \DomainException($this->l10n->t('Team units cannot use the personal unit transfer.'));
-        }
-    }
     private function validateConstructionYear(mixed $value): ?int {
         if ($value === null || $value === '') {
             return null;

@@ -38,7 +38,7 @@ class DistributionKeyService {
             throw new ResourceNotFoundException($this->l10n->t('Property not found.'));
         }
 
-        $this->ensureDefaultKeys($propertyId, $userId);
+        $this->distributionKeyMapper->withFinancialLocks([$propertyId], [], $userId, fn() => $this->ensureDefaultKeys($propertyId, $userId));
 
         $unit = null;
         if ($unitId !== null) {
@@ -64,6 +64,11 @@ class DistributionKeyService {
     }
 
     public function createDistributionKey(int $propertyId, array $data, string $userId, string $role): DistributionKey {
+        return $this->distributionKeyMapper->withFinancialLocks([$propertyId], [], $userId,
+            fn() => $this->createDistributionKeyLocked($propertyId, $data, $userId, $role));
+    }
+
+    private function createDistributionKeyLocked(int $propertyId, array $data, string $userId, string $role): DistributionKey {
         if (!$this->permissionService->isBuildingManagement($role)) {
             throw new \InvalidArgumentException($this->l10n->t('Only building management can create distributions.'));
         }
@@ -89,6 +94,7 @@ class DistributionKeyService {
         $this->assertDateRange($validFrom, $validTo);
 
         $configJson = $this->normalizeConfigJson($data['configJson'] ?? null);
+        if ($type === 'mixed') $this->assertMixed($configJson);
 
         $now = time();
         $key = new DistributionKey();
@@ -123,6 +129,11 @@ class DistributionKeyService {
     }
 
     public function createUnitValue(int $unitId, array $data, string $userId, string $role): array {
+        return $this->distributionKeyMapper->withFinancialLocks([$this->unitMapper->findForUser($unitId, $userId)?->getPropertyId()], [$unitId], $userId,
+            fn() => $this->createUnitValueLocked($unitId, $data, $userId, $role));
+    }
+
+    private function createUnitValueLocked(int $unitId, array $data, string $userId, string $role): array {
         if (!$this->permissionService->isBuildingManagement($role)) {
             throw new \InvalidArgumentException($this->l10n->t('Only building management can create distributions.'));
         }
@@ -180,6 +191,11 @@ class DistributionKeyService {
     }
 
     public function updateDistributionKey(int $propertyId, int $distributionKeyId, array $data, string $userId, string $role): DistributionKey {
+        return $this->distributionKeyMapper->withFinancialLocks([$propertyId], [], $userId,
+            fn() => $this->updateDistributionKeyLocked($propertyId, $distributionKeyId, $data, $userId, $role));
+    }
+
+    private function updateDistributionKeyLocked(int $propertyId, int $distributionKeyId, array $data, string $userId, string $role): DistributionKey {
         if (!$this->permissionService->isBuildingManagement($role)) {
             throw new \InvalidArgumentException($this->l10n->t('Only building management can update distributions.'));
         }
@@ -201,6 +217,7 @@ class DistributionKeyService {
         $this->assertDateRange($validFrom, $validTo);
 
         $configJson = $this->normalizeConfigJson($data['configJson'] ?? $distributionKey->getConfigJson());
+        if ($distributionKey->getType() === 'mixed') $this->assertMixed($configJson);
         $editMode = strtolower(trim((string)($data['editMode'] ?? 'update')));
         if (!in_array($editMode, ['update', 'createversion'], true)) {
             throw new \InvalidArgumentException($this->l10n->t('Invalid distribution edit mode.'));
@@ -244,6 +261,13 @@ class DistributionKeyService {
         if ($validTo !== null && $validTo !== '') {
             InputValidation::assertPeriod($validFrom, $validTo, $this->l10n->t('Invalid period definition.'));
         }
+    }
+
+    private function assertMixed(?string $configJson): void {
+        $parts = json_decode($configJson ?? '[]', true);
+        if (!is_array($parts)) throw new \InvalidArgumentException($this->l10n->t('Invalid distribution configuration.'));
+        try { DistributionService::assertMixedConfiguration($parts); }
+        catch (\InvalidArgumentException $e) { throw new \InvalidArgumentException($this->l10n->t($e->getMessage())); }
     }
 
     private function normalizeConfigJson($rawConfig): ?string {

@@ -430,6 +430,7 @@ class StatisticsService {
                 $currentYear = (int)date('Y');
 
                 foreach ($tenancies as $tenancy) {
+                        if (!$tenancy->isRental()) continue;
                         $start = InputValidation::date($tenancy->getStartDate());
                         $end = InputValidation::date($tenancy->getEndDate());
                         if ($start === null) {
@@ -604,6 +605,7 @@ class StatisticsService {
 
         private function hasCurrentTenancy(array $tenancies): bool {
                 foreach ($tenancies as $tenancy) {
+                        if (!$tenancy->isRental()) continue;
                         if ($tenancy->getStatus() === 'active') {
                                 return true;
                         }

@@ -52,6 +52,7 @@ class UnitService {
         $isBuildingManagement = $this->permissionService->isBuildingManagement($role);
         $propertyFilter = $isBuildingManagement ? $propertyId : null;
         $units = $this->unitMapper->findByUser($userId, $propertyFilter, !$isBuildingManagement);
+        if ($isBuildingManagement) $units = array_values(array_filter($units, fn($unit) => $unit->getPropertyId() !== null));
         $propertiesById = [];
         foreach ($this->propertyMapper->findByUser($userId) as $property) {
             $propertiesById[$property->getId()] = $property;
@@ -81,6 +82,11 @@ class UnitService {
     }
 
     public function createUnit(array $data, string $userId, string $role): Unit {
+        return $this->bookingMapper->withFinancialLocks([$data['propertyId'] ?? null], [], $userId,
+            fn() => $this->createUnitLocked($data, $userId, $role));
+    }
+
+    private function createUnitLocked(array $data, string $userId, string $role): Unit {
         $propertyId = $data['propertyId'] ?? null;
         $propertyName = null;
         $this->permissionService->assertPropertyRequirement($role, $propertyId ? (int)$propertyId : null);
@@ -121,6 +127,17 @@ class UnitService {
     }
 
     public function updateUnit(int $id, array $data, string $userId, string $role): Unit {
+        $before = $this->getUnitForUser($id, $userId);
+        return $this->bookingMapper->withFinancialLocks([$before->getPropertyId(), $data['propertyId'] ?? null], [$id], $userId,
+            function () use ($id, $data, $userId, $role, $before) {
+                $current = $this->getUnitForUser($id, $userId);
+                if ($current->getPropertyId() !== $before->getPropertyId()) throw new \OCA\Domus\Exception\ConflictException($this->l10n->t('Booking scope changed. Reload and try again.'));
+                if (isset($data['propertyId']) && (int)$data['propertyId'] !== (int)$current->getPropertyId()) $this->assertNoAllocationHistory($id, $userId);
+                return $this->updateUnitLocked($id, $data, $userId, $role);
+            });
+    }
+
+    private function updateUnitLocked(int $id, array $data, string $userId, string $role): Unit {
         $unit = $this->getUnitForUser($id, $userId);
         if (array_key_exists('constructionYear', $data)) {
             $unit->setConstructionYear($this->validateConstructionYear($data['constructionYear']));
@@ -158,6 +175,24 @@ class UnitService {
     }
 
     public function deleteUnit(int $id, string $userId): void {
+        $before = $this->getUnitForUser($id, $userId);
+        $this->bookingMapper->withFinancialLocks([$before->getPropertyId()], [$id], $userId,
+            function () use ($id, $userId, $before) {
+                if ($this->getUnitForUser($id, $userId)->getPropertyId() !== $before->getPropertyId()) throw new \OCA\Domus\Exception\ConflictException($this->l10n->t('Booking scope changed. Reload and try again.'));
+                $this->assertNoAllocationHistory($id, $userId);
+                $this->deleteUnitLocked($id, $userId);
+            });
+    }
+
+    private function assertNoAllocationHistory(int $id, string $userId): void {
+        foreach ($this->bookingMapper->findByUser($userId, ['unitId' => $id]) as $booking) {
+            if ($booking->getSourcePropertyBookingId() !== null || $booking->getAllocationSnapshot() !== null) {
+                throw new \OCA\Domus\Exception\ConflictException($this->l10n->t('Allocation history cannot be edited or deleted.'));
+            }
+        }
+    }
+
+    private function deleteUnitLocked(int $id, string $userId): void {
         $unit = $this->getUnitForUser($id, $userId);
         $counts = $this->audit !== null ? $this->getDeletionSummary($id, $userId) : [];
         $tenancies = $this->tenancyMapper->findByUser($userId, $unit->getId());

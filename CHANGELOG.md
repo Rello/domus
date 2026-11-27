@@ -9,6 +9,12 @@ SPDX-License-Identifier: AGPL-3.0-or-later
 
 ### Added
 - See open and closed financial years across units in the Analytics year closing status report, with the newest years first.
+- Optionally create or select a second tenant in the tenancy creation wizard.
+- Filter contacts by name in the tenancy and owner assignment forms while keeping selected contacts checked.
+- Copy selected bookings from the previous year in a unit’s year-specific Bookings panel.
+- Generate property and unit allocation reports with owner contacts, Markdown/CSV downloads, and saved document copies.
+- Preview and finalize property cost allocations with immutable calculation records, reconciled unit shares, and administrator-only reversals that preserve the original history.
+- Separate Landlord and Building Mgmt workflows with dated owner assignments while preserving existing rental tenancies and contact/document links.
 
 ### Changed
 - Restrict demo content creation to the Personal workspace in both Landlord and Building Mgmt views.
@@ -19,6 +25,8 @@ SPDX-License-Identifier: AGPL-3.0-or-later
 - Round distributed unit shares to the correct cent on half-cent amounts, and store reversals of zero shares as 0 instead of -0.
 - Calculate booking totals in unit finances, analytics, and the revenue API on PostgreSQL.
 - Show AI document validation as unavailable when the Assistant app's PDF parser is missing or incompatible, instead of reporting every PDF as unreadable.
+- Support unit data export and re-import across Personal and Team portfolios, assigning imported records to the selected destination.
+- Keep tenancy, unit, and dashboard loading working when obsolete development database columns remain, and display rentals saved without an assignment type.
 
 ## 1.3.1 - 2026-11-16
 

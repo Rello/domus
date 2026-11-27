@@ -11,6 +11,7 @@ class TeamPermissionService {
         $member = in_array($role, ['admin', 'member'], true);
         $admin = $role === 'admin';
         return [
+            'finalizeDistributions' => $admin, 'reverseDistributions' => $admin,
             'editContacts' => $member, 'editBookings' => $member,
             'addDocuments' => $member, 'manageTasks' => $member,
             'managePortfolio' => $admin, 'manageTenancies' => $admin,
@@ -27,7 +28,7 @@ class TeamPermissionService {
         if ($controller === 'Partner' && in_array($method, ['create', 'update'], true)) {
             return isset($params['ncUserId']) ? 'manageRenterAccess' : 'editContacts';
         }
-        if ($controller === 'Booking' && in_array($method, ['create', 'update'], true)) return 'editBookings';
+        if ($controller === 'Booking' && in_array($method, ['create', 'update', 'copyPreviousYear'], true)) return 'editBookings';
         if ($controller === 'BookingAssignmentPreview') return 'editBookings';
         if ($controller === 'Document' && in_array($method, ['link', 'upload', 'attach'], true)) {
             return !empty($params['sourceLinkId']) ? 'deleteRecords' : 'addDocuments';
@@ -38,6 +39,9 @@ class TeamPermissionService {
         if ($controller === 'ActionLog' && in_array($method, ['createForEntity', 'update'], true)) return 'manageTasks';
         if ($controller === 'RenterPortal' && $method === 'decide') return 'editContacts';
         if ($controller === 'RenterAccess') return 'manageRenterAccess';
+        if ($controller === 'Allocation' && $method === 'finalize') return 'finalizeDistributions';
+        if ($controller === 'Allocation' && $method === 'reverse') return 'reverseDistributions';
+        if ($controller === 'AllocationReport' && $method === 'documents') return 'addDocuments';
         if ($controller === 'BookingYear') return 'closeYears';
         if ($controller === 'FinancialHistory') return 'deleteRecords';
         if ($verb === 'DELETE') return 'deleteRecords';

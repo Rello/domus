@@ -28,6 +28,8 @@ class Booking extends Entity implements JsonSerializable {
     protected $description;
     protected $createdAt;
     protected $updatedAt;
+    protected $allocationSnapshot;
+    protected $allocationReversal;
     protected $hasDocuments = false;
 
     public function getBookingType(): ?string {
@@ -68,6 +70,8 @@ class Booking extends Entity implements JsonSerializable {
             'description' => $this->description,
             'createdAt' => $this->createdAt,
             'updatedAt' => $this->updatedAt,
+            'allocationSnapshot' => $this->allocationSnapshot === null ? null : json_decode($this->allocationSnapshot, true),
+            'allocationReversal' => $this->allocationReversal === null ? null : json_decode($this->allocationReversal, true),
             'hasDocuments' => $this->hasDocuments,
         ];
     }

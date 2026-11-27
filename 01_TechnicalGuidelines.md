@@ -120,3 +120,23 @@ API and may change or disappear with an Assistant update. Keep all access in
 or changed parser as "Assistant PDF parsing is unavailable" rather than as an
 unreadable PDF. `AiDocumentValidationService::status()` exposes this as
 `pdfParser`, and AI validation is only `available` when it is true.
+
+## Management views and financial history
+
+Data scope (Personal or Team), Team action capabilities, and eligibility for the
+Landlord/Building Mgmt views are independent server decisions. See
+`02_TeamsAndGuestsIntegration.md` for their current contracts. Dated unit/contact
+records retain `assignmentType` (`tenancy` or `ownership`); existing records and legacy imports default to
+`tenancy`. Rental calculations and automation must use rental records only. Owner contacts do not receive
+renter access, and allocation shares belong to units rather than individual owners.
+
+Financial mutations lock property parents, then units, in stable ID order. Property
+imports participate in the same lock as allocation finalization. Finalized sources
+and generated postings retain their provenance; reversal creates compensating
+postings. Property/portfolio totals count sources once, while unit totals use unit
+postings. Allocation snapshots and reversal metadata remain on bookings. Property
+and unit reports are generated on demand from those records and current owner
+contacts; downloads and saved document copies use the reviewed preview token.
+Reports have no issuance workflow, version history or separate history table.
+Saving a report uses the existing document infrastructure and `addDocuments`
+capability; each explicit save creates a new file copy.

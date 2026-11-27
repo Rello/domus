@@ -12,6 +12,12 @@ use OCP\DB\Exception;
 use OCP\IDBConnection;
 
 class TenancyMapper extends TeamScopedMapper {
+    // Explicit projection keeps obsolete development columns out of Entity::fromRow().
+    private const columns = [
+        'assignment_type', 'id', 'team_id', 'user_id', 'unit_id', 'start_date', 'end_date',
+        'base_rent', 'service_charge', 'deposit', 'conditions', 'created_at', 'updated_at',
+    ];
+
     public function __construct(IDBConnection $db, ?ManagementAccessContext $access = null) {
         parent::__construct($db, 'domus_tenancies', Tenancy::class, $access);
     }
@@ -21,7 +27,7 @@ class TenancyMapper extends TeamScopedMapper {
      */
     public function findByUser(string $userId, ?int $unitId = null): array {
         $qb = $this->db->getQueryBuilder();
-        $qb->select('*')
+        $qb->select(...self::columns)
             ->from($this->getTableName())
             ->where($this->ownerExpression($qb, $userId));
 
@@ -37,7 +43,7 @@ class TenancyMapper extends TeamScopedMapper {
      */
     public function findForUser(int $id, string $userId): ?Tenancy {
         $qb = $this->db->getQueryBuilder();
-        $qb->select('*')
+        $qb->select(...self::columns)
             ->from($this->getTableName())
             ->where($qb->expr()->eq('id', $qb->createNamedParameter($id, $qb::PARAM_INT)))
             ->andWhere($this->ownerExpression($qb, $userId));

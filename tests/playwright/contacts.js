@@ -37,6 +37,7 @@ async function main() {
         });
         await page.addScriptTag({ path: 'js/domusCoreBundle.js' });
         await page.addScriptTag({ path: 'js/domusPartners.js' });
+        await page.addScriptTag({ path: 'js/domusTenancies.js' });
         await page.evaluate(() => { Domus.state.currentView = 'partners'; });
         await page.evaluate(() => Domus.Partners.renderList());
         const filter = page.locator('#domus-partner-filter');
@@ -115,7 +116,7 @@ async function main() {
         await page.evaluate(() => {
             window.deletionFixture = { summary: { relationCount: 1, tenancy: { id: 12, unitLabel: 'Flat A', startDate: '2026-01-01' } }, calls: [], notices: [], fail: false };
             Domus.Documents = { renderLatestList: () => '' };
-            Domus.Tenancies = { renderInline: () => '' };
+            Domus.Tenancies.renderInline = () => '';
             Domus.ActionLog = { renderList: () => '', bindCreateButtons: () => {} };
             Domus.UI.showNotification = (message, type) => deletionFixture.notices.push({ message, type });
             Domus.Router.back = () => { deletionFixture.back = true; };

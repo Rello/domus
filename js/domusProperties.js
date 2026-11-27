@@ -86,7 +86,24 @@
                 '<span class="domus-overview-subtitle-text">' + parts.join(', ') + '</span>';
         }
 
+        function getAssignmentSummary(property) {
+            if (!Array.isArray(property?.units)) return null;
+            const now = new Date();
+            const today = [now.getFullYear(), String(now.getMonth() + 1).padStart(2, '0'), String(now.getDate()).padStart(2, '0')].join('-');
+            let assigned = 0;
+            property.units.forEach(unit => {
+                const assignments = unit.ownerAssignments || [];
+                if (assignments.some(record => record.startDate && record.startDate <= today && (!record.endDate || record.endDate >= today))) assigned++;
+            });
+            return {assigned, unassigned: property.units.length - assigned};
+        }
+
         function buildPropertyStatusBadge(property) {
+            if (Domus.Role.isBuildingMgmtView()) {
+                const summary = getAssignmentSummary(property);
+                return summary ? '<span class="domus-badge">' + Domus.Utils.escapeHtml(t('domus', 'Assigned units')) + ': ' + summary.assigned +
+                    '</span><span class="domus-badge">' + Domus.Utils.escapeHtml(t('domus', 'Unassigned units')) + ': ' + summary.unassigned + '</span>' : '';
+            }
             const occupiedCount = Number(property?.occupiedUnitCount) || 0;
             const vacantCount = Number(property?.vacantUnitCount) || 0;
             const totalCount = Number(property?.unitCount) || 0;
@@ -121,6 +138,7 @@
                 }
             ];
 
+            if (isBuildingManagement) stats.splice(1, 1);
             if (!isBuildingManagement) {
                 stats.push(
                     {
@@ -148,7 +166,7 @@
                 statusHtml: buildPropertyStatusBadge(property),
                 badgesHtml: badges,
                 stats,
-                footerHtml: '<span class="domus-overview-footer-text">' +
+                footerHtml: isBuildingManagement ? '' : '<span class="domus-overview-footer-text">' +
                     Domus.Utils.escapeHtml(t('domus', 'Active tenancies')) +
                     ': ' +
                     Domus.Utils.escapeHtml(String(Number(property?.activeTenancyCount) || 0)) +
@@ -386,6 +404,9 @@
                         id: 'domus-property-masterdata'
                     });
                     const menuActions = [
+                        isBuildingManagement ? Domus.UI.buildIconLabelButton('domus-icon-booking', t('domus', 'Cost allocation'), {
+                            id: 'domus-property-allocations', className: 'domus-action-menu-item'
+                        }) : '',
                         !isBuildingManagement ? Domus.UI.buildIconLabelButton('domus-icon-unit', t('domus', 'Add {entity}', { entity: t('domus', 'Unit') }), {
                             permission: 'managePortfolio', id: 'domus-add-unit',
                             className: 'domus-action-menu-item'
@@ -394,7 +415,7 @@
                             id: 'domus-add-booking',
                             className: 'domus-action-menu-item'
                         }) : '',
-                        canManageDistributions ? Domus.UI.buildIconLabelButton('domus-icon-document', isBuildingManagement ? t('domus', 'Distribution Report') : t('domus', 'Add {entity}', { entity: t('domus', 'Distribution') }), {
+                        canManageDistributions ? Domus.UI.buildIconLabelButton('domus-icon-document', isBuildingManagement ? t('domus', 'Allocation report') : t('domus', 'Add {entity}', { entity: t('domus', 'Distribution') }), {
                             id: isBuildingManagement ? 'domus-property-distribution-report' : 'domus-add-distribution',
                             className: 'domus-action-menu-item'
                         }) : '',
@@ -577,6 +598,9 @@
                 entityLabel: property?.name || '',
                 onSaved: () => renderDetail(id)
             });
+            document.getElementById('domus-property-allocations')?.addEventListener('click', () => {
+                Domus.Allocations.openModal(id, Domus.state.currentYear);
+            });
             document.getElementById('domus-add-distribution')?.addEventListener('click', () => {
                 Domus.Distributions.openCreateKeyModal(id, () => renderDetail(id));
             });
@@ -584,7 +608,7 @@
                 Domus.Distributions.openCreateKeyModal(id, () => renderDetail(id));
             });
             document.getElementById('domus-property-distribution-report')?.addEventListener('click', () => {
-                Domus.DistributionReports.openModal({
+                Domus.AllocationReports.openModal({
                     propertyId: id,
                     year: Domus.state.currentYear
                 });
@@ -794,22 +818,8 @@
                 });
             }
 
-            function selectField(name, label, options, selected) {
-                const current = selected || options[0]?.value;
-                const content = isView
-                    ? renderDisplay(options.find(opt => opt.value === current)?.label || current)
-                    : '<select name="' + Domus.Utils.escapeHtml(name) + '">' +
-                    options.map(opt => '<option value="' + Domus.Utils.escapeHtml(opt.value) + '"' + (opt.value === current ? ' selected' : '') + '>' + Domus.Utils.escapeHtml(opt.label) + '</option>').join('') +
-                    '</select>';
-                return Domus.UI.buildFormRow({ label, content: content });
-            }
-
             const rows = [
                 inputField('name', t('domus', 'Name'), prop.name || '', { required: true }),
-                selectField('usageRole', t('domus', 'Usage role'), [
-                    { value: 'manager', label: t('domus', 'Manager') },
-                    { value: 'landlord', label: t('domus', 'Landlord') }
-                ], prop.usageRole),
                 inputField('street', t('domus', 'Street'), prop.street || ''),
                 inputField('zip', t('domus', 'ZIP'), prop.zip || ''),
                 inputField('city', t('domus', 'City'), prop.city || ''),
@@ -827,6 +837,7 @@
 
             return '<div class="domus-form">' +
                 '<form id="domus-property-form" data-mode="' + Domus.Utils.escapeHtml(mode) + '">' +
+                '<input type="hidden" name="usageRole" value="' + Domus.Utils.escapeHtml(prop.id ? (prop.usageRole ?? '') : 'manager') + '">' +
                 Domus.UI.buildFormTable(rows) +
                 actions +
                 '</form>' +

@@ -19,8 +19,10 @@ class TenantChangeService {
 
     /** Only tenancies ended by this creation are eligible. */
     public function created(Tenancy $incoming, string $userId, array $endedTenancies): void {
+        if (!$incoming->isRental()) return;
         $previous = null;
         foreach ($endedTenancies as $other) {
+            if (!$other->isRental()) continue;
             if ($previous === null || $other->getStartDate() > $previous->getStartDate()) $previous = $other;
         }
         if ($previous === null) return; // First letting has no departing tenant.

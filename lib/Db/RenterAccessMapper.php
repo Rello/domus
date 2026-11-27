@@ -38,7 +38,7 @@ class RenterAccessMapper {
         $rows = [];
         foreach ($this->select('domus_partner_rel', ['team_id' => $teamId, 'partner_id' => $partnerId, 'type' => 'tenancy']) as $rel) {
             $tenancy = $this->select('domus_tenancies', ['team_id' => $teamId, 'id' => (int)$rel['relation_id']])[0] ?? null;
-            if ($tenancy === null) {
+            if ($tenancy === null || ($tenancy['assignment_type'] ?? 'tenancy') !== 'tenancy') {
                 continue;
             }
             $unit = $this->select('domus_units', ['team_id' => $teamId, 'id' => (int)$tenancy['unit_id']])[0] ?? null;

@@ -19,6 +19,11 @@ class FinancialDomainTest extends TestCase {
         if (isset($dependencies['l10n'])) {
             $dependencies['l10n']->method('t')->willReturnCallback(static fn($message) => $message);
         }
+        foreach ($dependencies as $dependency) {
+            if ($dependency instanceof \OCA\Domus\Db\TeamScopedMapper && $dependency instanceof \PHPUnit\Framework\MockObject\MockObject) {
+                $dependency->method('withFinancialLocks')->willReturnCallback(static fn($properties, $units, $user, $operation) => $operation());
+            }
+        }
         return $dependencies;
     }
 

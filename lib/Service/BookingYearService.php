@@ -27,7 +27,7 @@ class BookingYearService {
     public function closeYear(int $year, ?int $propertyId, ?int $unitId, string $userId): BookingYear {
         [$propertyId, $unitId] = $this->assertScope($propertyId, $unitId, $userId);
 
-        return $this->bookingYearMapper->withScopeLock($propertyId, $unitId, $userId, function () use ($year, $propertyId, $unitId): BookingYear {
+        return $this->withYearLock($propertyId, $unitId, $userId, function () use ($year, $propertyId, $unitId): BookingYear {
             $existing = $this->bookingYearMapper->findClosed($year, $propertyId, $unitId);
             if ($existing) {
                 return $existing;
@@ -44,8 +44,18 @@ class BookingYearService {
 
     public function reopenYear(int $year, ?int $propertyId, ?int $unitId, string $userId): bool {
         [$propertyId, $unitId] = $this->assertScope($propertyId, $unitId, $userId);
-        return $this->bookingYearMapper->withScopeLock($propertyId, $unitId, $userId,
+        return $this->withYearLock($propertyId, $unitId, $userId,
             fn(): bool => $this->bookingYearMapper->deleteClosed($year, $propertyId, $unitId) > 0);
+    }
+
+    private function withYearLock(?int $propertyId, ?int $unitId, string $userId, callable $operation): mixed {
+        $unitPropertyId = $unitId === null ? null : $this->unitMapper->findForUser($unitId, $userId)?->getPropertyId();
+        return $this->bookingYearMapper->withScopeLock($propertyId, $unitId, $userId, function () use ($unitId, $unitPropertyId, $userId, $operation) {
+            if ($unitId !== null && $this->unitMapper->findForUser($unitId, $userId)?->getPropertyId() !== $unitPropertyId) {
+                throw new \OCA\Domus\Exception\ConflictException($this->l10n->t('Booking scope changed. Reload and try again.'));
+            }
+            return $operation();
+        }, $unitPropertyId);
     }
 
     /**

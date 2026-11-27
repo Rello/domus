@@ -15,6 +15,9 @@ class AuditDomainTest extends TestCase {
         foreach ((new \ReflectionClass($class))->getConstructor()->getParameters() as $parameter) {
             $deps[$parameter->getName()] = $this->createMock($parameter->getType()->getName());
         }
+        foreach ($deps as $dependency) {
+            if ($dependency instanceof \OCA\Domus\Db\TeamScopedMapper) $dependency->method('withFinancialLocks')->willReturnCallback(static fn($properties, $units, $user, $operation) => $operation());
+        }
         return new $class(...array_values($deps));
     }
 

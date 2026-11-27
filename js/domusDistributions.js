@@ -77,6 +77,74 @@
             return Number.isNaN(parsed) ? null : parsed;
         }
 
+        // Mixed keys have one shared per-unit value series. Two value-based
+        // components would incorrectly reuse it for different measurements.
+        const mixedValueTypes = ['mea', 'persons', 'consumption', 'manual'];
+        const mixedTypes = typeOptions.filter(option => option.value !== 'mixed');
+
+        function buildMixedEditor() {
+            return '<div class="domus-mixed-editor"><p>' + Domus.Utils.escapeHtml(t('domus', 'Weights combine allocation methods for units; they are not owner percentages.')) +
+                '</p><div class="domus-mixed-components"></div><p class="domus-mixed-status" role="status"></p>' +
+                '<button type="button" class="domus-mixed-add">' + Domus.Utils.escapeHtml(t('domus', 'Add component')) + '</button></div>';
+        }
+
+        function readMixedComponents(root) {
+            const components = Array.from(root.querySelectorAll('.domus-mixed-component')).map(row => ({
+                type: row.querySelector('select').value,
+                weight: Number(row.querySelector('input').value)
+            }));
+            if (components.length < 2 || components.some(part => !mixedTypes.some(option => option.value === part.type) || !Number.isFinite(part.weight) || part.weight <= 0)
+                || !Number.isFinite(components.reduce((sum, part) => sum + part.weight, 0))) {
+                throw new Error(t('domus', 'Choose at least two allocation components with positive finite weights.'));
+            }
+            if (new Set(components.map(part => part.type)).size !== components.length) {
+                throw new Error(t('domus', 'Choose each allocation method only once.'));
+            }
+            if (components.filter(part => mixedValueTypes.includes(part.type)).length > 1) {
+                throw new Error(t('domus', 'Only one component can use entered unit values. Combine it with area or unit count.'));
+            }
+            return components;
+        }
+
+        function bindMixedEditor(root, configJson) {
+            const editor = root.querySelector('.domus-mixed-editor');
+            const list = editor.querySelector('.domus-mixed-components');
+            const status = editor.querySelector('.domus-mixed-status');
+            list.replaceChildren();
+            let sequence = 0;
+            const refresh = () => {
+                try {
+                    const parts = readMixedComponents(editor);
+                    status.textContent = parts.map(part => getTypeLabel(part.type) + ': ' + Domus.Utils.formatNumber(part.weight)).join(' · ');
+                } catch (error) { status.textContent = error.message; }
+            };
+            const add = (part = {}) => {
+                const index = ++sequence;
+                const row = document.createElement('div');
+                row.className = 'domus-mixed-component domus-form-table';
+                const known = mixedTypes.some(option => option.value === part.type);
+                row.innerHTML = Domus.UI.buildFormRow({label: t('domus', 'Allocation method'), content:
+                    '<select id="domus-mixed-type-' + index + '" aria-label="' + Domus.Utils.escapeHtml(t('domus', 'Allocation method')) + '" required>' +
+                    '<option value="">—</option>' + mixedTypes.map(option => '<option value="' + option.value + '"' + (option.value === part.type ? ' selected' : '') + '>' + Domus.Utils.escapeHtml(option.label) + '</option>').join('') + '</select>'}) +
+                    Domus.UI.buildFormRow({label: t('domus', 'Weight'), content: '<input id="domus-mixed-weight-' + index + '" aria-label="' + Domus.Utils.escapeHtml(t('domus', 'Weight')) + '" type="number" step="any" min="0" required value="' + Domus.Utils.escapeHtml(part.weight ?? '') + '">'}) +
+                    '<button type="button">' + Domus.Utils.escapeHtml(t('domus', 'Remove component')) + '</button>';
+                list.appendChild(row);
+                if (!known) row.querySelector('select').value = '';
+                row.querySelector('button').onclick = () => { row.remove(); refresh(); editor.querySelector('.domus-mixed-add').focus(); };
+                row.addEventListener('input', refresh);
+                row.addEventListener('change', refresh);
+                return row;
+            };
+            let parts;
+            try {
+                parts = configJson ? JSON.parse(configJson) : [{type: 'area', weight: 1}, {type: 'unit', weight: 1}];
+                if (!Array.isArray(parts) || !parts.every(part => part && typeof part === 'object')) throw new Error();
+            } catch (error) { parts = [{}, {}]; }
+            parts.forEach(add);
+            editor.querySelector('.domus-mixed-add').onclick = () => { add().querySelector('select').focus(); refresh(); };
+            refresh();
+        }
+
         function toggleConfigFields(form, type) {
             const normalized = (type || '').toString().toLowerCase();
             const needsBase = isBaseType(normalized);
@@ -84,7 +152,7 @@
             const baseRow = form.querySelector('.domus-distribution-base-row');
             const configRow = form.querySelector('.domus-distribution-config-row');
             const baseInput = form.querySelector('input[name="baseValue"]');
-            const configInput = form.querySelector('textarea[name="configJson"]');
+            const configInputs = form.querySelectorAll('.domus-mixed-editor input, .domus-mixed-editor select, .domus-mixed-editor button');
 
             if (baseRow) {
                 baseRow.style.display = needsBase ? '' : 'none';
@@ -96,10 +164,7 @@
                 baseInput.required = needsBase;
                 baseInput.disabled = !needsBase;
             }
-            if (configInput) {
-                configInput.required = needsConfig;
-                configInput.disabled = !needsConfig;
-            }
+            configInputs.forEach(input => { input.disabled = !needsConfig; });
         }
 
         function resolveConfigPayload(type, form) {
@@ -109,7 +174,7 @@
                 return buildBaseConfig(baseValue);
             }
             if (normalized === 'mixed') {
-                return form.querySelector('textarea[name="configJson"]')?.value || '';
+                return JSON.stringify(readMixedComponents(form));
             }
             return '';
         }
@@ -312,9 +377,8 @@
                 }),
                 Domus.UI.buildFormRow({
                     label: t('domus', 'Configuration'),
-                    helpText: t('domus', 'Provide JSON configuration for mixed distributions.'),
                     fullWidth: true,
-                    content: '<textarea name="configJson" rows="3"></textarea>',
+                    content: buildMixedEditor(),
                     className: 'domus-distribution-config-row'
                 })
             ];
@@ -339,6 +403,7 @@
                 modal.close();
                 options.onContinue?.();
             });
+            bindMixedEditor(modal.modalEl);
             const typeSelect = modal.modalEl.querySelector('select[name="type"]');
             if (typeSelect) {
                 toggleConfigFields(modal.modalEl, typeSelect.value);
@@ -354,7 +419,12 @@
                         payload[el.name] = el.value;
                     }
                 });
-                payload.configJson = resolveConfigPayload(payload.type, this);
+                if (this.dataset.saving === 'true' || !Domus.Access.require('managePortfolio')) return;
+                try { payload.configJson = resolveConfigPayload(payload.type, this); }
+                catch (error) { Domus.UI.showNotification(error.message, 'error'); return; }
+                this.dataset.saving = 'true';
+                const submit = modal.modalEl.querySelector('[type="submit"]');
+                submit.disabled = true;
                 Domus.Api.createDistribution(propertyId, payload)
                     .then(() => {
                         Domus.UI.showNotification(t('domus', '{entity} created.', { entity: t('domus', 'Distribution') }), 'success');
@@ -364,12 +434,14 @@
                             return;
                         }
                         this.reset();
+                        bindMixedEditor(modal.modalEl);
                         const nextTypeSelect = modal.modalEl.querySelector('select[name="type"]');
                         if (nextTypeSelect) {
                             toggleConfigFields(modal.modalEl, nextTypeSelect.value);
                         }
                     })
-                    .catch(err => Domus.UI.showNotification(err.message, 'error'));
+                    .catch(err => Domus.UI.showNotification(err.message, 'error'))
+                    .finally(() => { this.dataset.saving = 'false'; submit.disabled = false; });
             });
         }
 
@@ -516,9 +588,8 @@
                 }),
                 Domus.UI.buildFormRow({
                     label: t('domus', 'Configuration'),
-                    helpText: t('domus', 'Provide JSON configuration for mixed distributions.'),
                     fullWidth: true,
-                    content: '<textarea name="configJson" rows="3">' + Domus.Utils.escapeHtml(distribution.configJson || '') + '</textarea>',
+                    content: buildMixedEditor(),
                     className: 'domus-distribution-config-row'
                 })
             ];
@@ -533,6 +604,7 @@
             });
 
             modal.modalEl.querySelector('#domus-edit-distribution-cancel')?.addEventListener('click', modal.close);
+            bindMixedEditor(modal.modalEl, distribution.configJson);
             toggleConfigFields(modal.modalEl, distribution.type);
             modal.modalEl.querySelector('#domus-edit-distribution')?.addEventListener('submit', async function(e) {
                 e.preventDefault();
@@ -540,7 +612,9 @@
                 Array.prototype.forEach.call(this.elements, el => {
                     if (el.name && el.name !== 'baseValue') payload[el.name] = el.value;
                 });
-                payload.configJson = resolveConfigPayload(distribution.type, this);
+                if (this.dataset.saving === 'true' || !Domus.Access.require('managePortfolio')) return;
+                try { payload.configJson = resolveConfigPayload(distribution.type, this); }
+                catch (error) { Domus.UI.showNotification(error.message, 'error'); return; }
                 if (isBaseType(distribution.type)) {
                     const oldBaseValue = normalizeBaseValue(parseBaseConfig(distribution.configJson));
                     const newBaseValue = normalizeBaseValue(this.querySelector('input[name="baseValue"]')?.value);
@@ -552,13 +626,17 @@
                         payload.editMode = editMode;
                     }
                 }
+                this.dataset.saving = 'true';
+                const submit = modal.modalEl.querySelector('[type="submit"]');
+                submit.disabled = true;
                 Domus.Api.updateDistribution(propertyId, distribution.id, payload)
                     .then(() => {
                         Domus.UI.showNotification(t('domus', '{entity} updated.', { entity: t('domus', 'Distribution') }), 'success');
                         modal.close();
                         onSaved?.();
                     })
-                    .catch(err => Domus.UI.showNotification(err.message, 'error'));
+                    .catch(err => Domus.UI.showNotification(err.message, 'error'))
+                    .finally(() => { this.dataset.saving = 'false'; submit.disabled = false; });
             });
         }
 
@@ -596,216 +674,269 @@
             filterList
         };
     })();
-    Domus.DistributionReports = (function() {
-        function openModal(defaults = {}) {
-            if (!Domus.Distributions.canManageDistributions()) {
-                Domus.UI.showNotification(t('domus', 'This action is only available for building management.'), 'error');
-                return;
-            }
-
-            const defaultYear = defaults.year || Domus.state.currentYear;
-            let selectedPropertyId = defaults.propertyId ? String(defaults.propertyId) : '';
-            let selectedUnitId = defaults.unitId ? String(defaults.unitId) : '';
-            let selectedYear = defaultYear;
-            let properties = [];
-            let units = [];
-
-            const formRows = [
-                Domus.UI.buildFormRow({
-                    label: t('domus', 'Property'),
-                    required: true,
-                    content: '<select id="domus-distribution-report-property"></select>'
-                }),
-                Domus.UI.buildFormRow({
-                    label: t('domus', 'Unit'),
-                    required: true,
-                    content: '<select id="domus-distribution-report-unit"></select>'
-                }),
-                Domus.UI.buildFormRow({
-                    label: t('domus', 'Year'),
-                    required: true,
-                    content: '<select id="domus-distribution-report-year"></select>'
-                })
-            ];
-
-            const container = document.createElement('div');
-            container.innerHTML = '<div class="domus-form">' + Domus.UI.buildFormTable(formRows) + '</div>' +
-                '<div class="domus-table" id="domus-distribution-report-table"></div>';
-
-            const modal = Domus.UI.openModal({
-                title: t('domus', 'Distribution Report'),
-                content: container,
-                size: 'large'
-            });
-
-            const modalEl = modal.modalEl;
-            const propertySelect = modalEl.querySelector('#domus-distribution-report-property');
-            const unitSelect = modalEl.querySelector('#domus-distribution-report-unit');
-            const yearSelect = modalEl.querySelector('#domus-distribution-report-year');
-            const tableContainer = modalEl.querySelector('#domus-distribution-report-table');
-
-            if (!propertySelect || !unitSelect || !yearSelect || !tableContainer) {
-                Domus.UI.showNotification(t('domus', 'Unable to load the distribution report form.'), 'error');
-                return;
-            }
-
-            yearSelect.innerHTML = buildYearOptions(defaultYear).map(year => '<option value="' + year + '">' + Domus.Utils.escapeHtml(year) + '</option>').join('');
-            yearSelect.value = String(selectedYear);
-
-            yearSelect.addEventListener('change', () => {
-                selectedYear = parseInt(yearSelect.value, 10);
-                loadReport();
-            });
-
-            propertySelect.addEventListener('change', () => {
-                selectedPropertyId = propertySelect.value;
-                loadUnits(selectedPropertyId);
-            });
-
-            unitSelect.addEventListener('change', () => {
-                selectedUnitId = unitSelect.value;
-                loadReport();
-            });
-
-            function buildYearOptions(initialYear) {
-                const current = (new Date()).getFullYear();
-                const years = [];
-                for (let i = 0; i < 6; i++) {
-                    years.push(current - i);
-                }
-                if (!years.includes(initialYear)) {
-                    years.push(initialYear);
-                }
-                return years.sort((a, b) => b - a);
-            }
-
-            function renderOptions(list, selectedId) {
-                return (list || []).map(item => {
-                    const selected = String(item.value) === String(selectedId) ? ' selected' : '';
-                    return '<option value="' + Domus.Utils.escapeHtml(item.value) + '"' + selected + '>' +
-                        Domus.Utils.escapeHtml(item.label) + '</option>';
-                }).join('');
-            }
-
-            function updatePropertyOptions() {
-                const options = properties.map(item => ({
-                    value: item.id,
-                    label: item.name || `${t('domus', 'Property')} #${item.id}`
-                }));
-                if (!selectedPropertyId && options[0]) {
-                    selectedPropertyId = String(options[0].value);
-                }
-                propertySelect.innerHTML = renderOptions(options, selectedPropertyId);
-            }
-
-            function updateUnitOptions() {
-                const options = units.map(item => ({
-                    value: item.id,
-                    label: item.label || `${t('domus', 'Unit')} #${item.id}`
-                }));
-                if (!selectedUnitId && options[0]) {
-                    selectedUnitId = String(options[0].value);
-                }
-                if (selectedUnitId && !options.some(opt => String(opt.value) === String(selectedUnitId))) {
-                    selectedUnitId = options[0] ? String(options[0].value) : '';
-                }
-                unitSelect.innerHTML = renderOptions(options, selectedUnitId);
-            }
-
-            function formatShare(value, base) {
-                if (value === undefined || value === null || base === undefined || base === null || base === '') {
-                    return '';
-                }
-                const valueText = Domus.Utils.formatAmount(value, { minimumFractionDigits: 0, maximumFractionDigits: 0 });
-                const baseText = Domus.Utils.formatAmount(base, { minimumFractionDigits: 0, maximumFractionDigits: 0 });
-                return `${valueText} / ${baseText}`;
-            }
-
-            function renderReport(rows) {
-                if (!rows || !rows.length) {
-                    tableContainer.innerHTML = '<div>' + Domus.Utils.escapeHtml(t('domus', 'No bookings found for the selected year.')) + '</div>';
-                    return;
-                }
-                let totalSum = 0;
-                let amountSum = 0;
-                const renderedRows = rows.map(row => {
-                    const accountLabel = row.accountLabel || '';
-                    const accountValue = accountLabel || (row.account !== undefined && row.account !== null ? row.account.toString() : '');
-                    const distributionLabel = row.distributionKeyName || Domus.Distributions.getTypeLabel(row.distributionKeyType) || '';
-                    totalSum += Number(row.total) || 0;
-                    amountSum += Number(row.amount) || 0;
-                    return [
-                        Domus.Utils.escapeHtml(accountValue),
-                        Domus.Utils.escapeHtml(Domus.Utils.formatDate(row.date)),
-                        Domus.Utils.escapeHtml(distributionLabel),
-                        Domus.Utils.escapeHtml(formatShare(row.shareValue, row.shareBase)),
-                        { content: Domus.Utils.escapeHtml(Domus.Utils.formatCurrency(row.total)), alignRight: true },
-                        { content: Domus.Utils.escapeHtml(Domus.Utils.formatCurrency(row.amount)), alignRight: true }
-                    ];
-                });
-                renderedRows.push([
-                    Domus.Utils.escapeHtml(t('domus', 'Total')),
-                    '',
-                    '',
-                    '',
-                    { content: Domus.Utils.escapeHtml(Domus.Utils.formatCurrency(totalSum)), alignRight: true },
-                    { content: Domus.Utils.escapeHtml(Domus.Utils.formatCurrency(amountSum)), alignRight: true }
-                ]);
-                tableContainer.innerHTML = Domus.UI.buildTable([
-                    t('domus', 'Account'),
-                    t('domus', 'Date'),
-                    t('domus', 'Distribution'),
-                    t('domus', 'Share'),
-                    t('domus', 'Total'),
-                    t('domus', 'Amount')
-                ], renderedRows);
-            }
-
-            function loadReport() {
-                if (!selectedPropertyId || !selectedUnitId) {
-                    tableContainer.innerHTML = '<div>' + Domus.Utils.escapeHtml(t('domus', 'Select a property and unit.')) + '</div>';
-                    return;
-                }
-                tableContainer.innerHTML = '<div>' + Domus.Utils.escapeHtml(t('domus', 'Loading…')) + '</div>';
-                Domus.Api.getDistributionReport(selectedPropertyId, selectedUnitId, selectedYear)
-                    .then(rows => {
-                        renderReport(rows || []);
-                    })
-                    .catch(err => {
-                        tableContainer.innerHTML = '<div class="domus-error">' + Domus.Utils.escapeHtml(err.message || t('domus', 'An error occurred')) + '</div>';
-                    });
-            }
-
-            function loadUnits(propertyId) {
-                if (!propertyId) {
-                    units = [];
-                    updateUnitOptions();
-                    loadReport();
-                    return;
-                }
-                Domus.Api.getUnits(propertyId)
-                    .then(list => {
-                        units = list || [];
-                        updateUnitOptions();
-                        loadReport();
-                    })
-                    .catch(err => {
-                        tableContainer.innerHTML = '<div class="domus-error">' + Domus.Utils.escapeHtml(err.message || t('domus', 'An error occurred')) + '</div>';
-                    });
-            }
-
-            Domus.Api.getProperties()
-                .then(list => {
-                    properties = list || [];
-                    updatePropertyOptions();
-                    loadUnits(selectedPropertyId);
-                })
-                .catch(err => {
-                    tableContainer.innerHTML = '<div class="domus-error">' + Domus.Utils.escapeHtml(err.message || t('domus', 'An error occurred')) + '</div>';
-                });
+    Domus.Allocations = (function() {
+        const pendingRequests = new Map();
+        function requestId(key) {
+            if (!pendingRequests.has(key)) pendingRequests.set(key, Array.from(crypto.getRandomValues(new Uint8Array(16)), value => value.toString(16).padStart(2, '0')).join(''));
+            return pendingRequests.get(key);
         }
+        function openModal(propertyId, year = Domus.state.currentYear, bookingId = null) {
+            if (!Domus.Role.isBuildingMgmtView()) return;
+            const escape = Domus.Utils.escapeHtml;
+            const team = Domus.state.managementContext?.activeTeamId;
+            let closed = false, sequence = 0, selected = null, busy = false;
+            const modal = Domus.UI.openModal({
+                title: t('domus', 'Cost allocation'), size: 'large',
+                onClose: () => { closed = true; sequence++; },
+                content: '<div class="domus-form">' + Domus.UI.buildFormTable([
+                    Domus.UI.buildFormRow({label: t('domus', 'Year'), content: '<input id="allocation-year" type="number" min="1" max="9999" required value="' + escape(year) + '">'}),
+                    Domus.UI.buildFormRow({label: t('domus', 'Booking'), content: '<select id="allocation-booking"></select>'})
+                ]) + '<p id="allocation-status" role="status"></p><button type="button" id="allocation-reload">' + escape(t('domus', 'Refresh preview')) + '</button>' +
+                '<div id="allocation-preview"></div><div class="domus-form-actions"><button type="button" id="allocation-close">' + escape(t('domus', 'Close')) + '</button></div></div>'
+            });
+            const root = modal.modalEl;
+            const yearInput = root.querySelector('#allocation-year');
+            const bookingSelect = root.querySelector('#allocation-booking');
+            const status = root.querySelector('#allocation-status');
+            const preview = root.querySelector('#allocation-preview');
+            const current = ticket => !closed && root.isConnected && ticket === sequence && Domus.Role.isBuildingMgmtView() && team === Domus.state.managementContext?.activeTeamId;
+            const money = value => escape(Domus.Utils.formatCurrency(value));
+            const setBusy = value => {
+                busy = value;
+                root.querySelectorAll('button, input, select, textarea').forEach(control => { control.disabled = value; });
+            };
+            function render(envelope) {
+                selected = envelope;
+                const snapshot = envelope.snapshot;
+                if (snapshot?.schemaVersion !== 1) throw new Error(t('domus', 'Unsupported allocation snapshot.'));
+                const keyConfig = snapshot.distributionKey?.config;
+                const configSummary = Array.isArray(keyConfig)
+                    ? keyConfig.map(part => Domus.Distributions.getTypeLabel(part.type) + ': ' + Domus.Utils.formatNumber(part.weight)).join(' · ')
+                    : keyConfig?.base !== undefined ? t('domus', 'Base') + ': ' + Domus.Utils.formatNumber(keyConfig.base) : '';
+                const stateLabel = envelope.status === 'draft' ? t('domus', 'Preview') : envelope.status === 'distributed' ? t('domus', 'Finalized') : t('domus', 'Reversed');
+                preview.innerHTML = '<h3>' + escape(stateLabel) + '</h3><p>' + escape(snapshot.source?.description || '') + ' · ' + escape(snapshot.accountLabel || '') + '</p>' +
+                    '<p>' + escape(snapshot.distributionKey?.name || '') + ' · ' + escape(Domus.Distributions.getTypeLabel(snapshot.distributionKey?.type)) + '</p>' +
+                    (configSummary ? '<p>' + escape(configSummary) + '</p>' : '') +
+                    '<p>' + escape(t('domus', 'Valid from')) + ': ' + escape(Domus.Utils.formatDate(snapshot.distributionKey?.validFrom)) +
+                        ' · ' + escape(t('domus', 'Valid to')) + ': ' + escape(snapshot.distributionKey?.validTo ? Domus.Utils.formatDate(snapshot.distributionKey.validTo) : t('domus', 'Ongoing')) + '</p>' +
+                    '<p>' + escape(Domus.Utils.formatDate(snapshot.period?.from)) + ' – ' + escape(Domus.Utils.formatDate(snapshot.period?.to)) + '</p>' +
+                    Domus.UI.buildTable([t('domus', 'Unit'), t('domus', 'Amount')], (snapshot.shares || []).map(share => [escape(share.unitLabel || share.unitId), money(share.amount)]), {wrapPanel: false}) +
+                    Domus.UI.buildTable([t('domus', 'Total'), t('domus', 'Amount')], [
+                        [escape(t('domus', 'Source amount')), money(snapshot.sourceTotal)],
+                        [escape(t('domus', 'Allocated amount')), money(snapshot.allocatedTotal)],
+                        [escape(t('domus', 'Unrepresented amount')), money(snapshot.unrepresentedTotal)]
+                    ], {wrapPanel: false}) +
+                    (snapshot.finalizedAt ? '<p>' + escape(t('domus', 'Finalized')) + ': ' + escape(snapshot.finalizedBy || '') + ' · ' + escape(new Date(snapshot.finalizedAt * 1000).toLocaleString()) + '</p>' : '') +
+                    (envelope.reversal ? '<p>' + escape(t('domus', 'Reversal reason')) + ': ' + escape(envelope.reversal.reason) + '</p>' : '') +
+                    (envelope.status === 'draft' && Domus.Access.can('finalizeDistributions') ? '<button type="button" id="allocation-finalize" class="primary">' + escape(t('domus', 'Finalize allocation')) + '</button>' : '') +
+                    (envelope.status === 'distributed' && Domus.Access.can('reverseDistributions') ? '<form id="allocation-reverse-form">' + Domus.UI.buildFormTable([
+                        Domus.UI.buildFormRow({label: t('domus', 'Reversal reason'), content: '<textarea id="allocation-reason" maxlength="2000" required></textarea>'})
+                    ]) + '<button type="submit">' + escape(t('domus', 'Reverse allocation')) + '</button></form>' : '');
+                preview.querySelector('#allocation-finalize')?.addEventListener('click', () => mutate('finalize'));
+                preview.querySelector('#allocation-reverse-form')?.addEventListener('submit', event => { event.preventDefault(); mutate('reverse'); });
+            }
+            async function loadPreview() {
+                if (busy) return;
+                const ticket = ++sequence;
+                selected = null; preview.replaceChildren();
+                if (!bookingSelect.value) { status.textContent = t('domus', 'No property bookings available.'); return; }
+                status.textContent = t('domus', 'Loading…');
+                try {
+                    const result = await Domus.Api.previewAllocation(bookingSelect.value);
+                    if (!current(ticket)) return;
+                    render(result); status.textContent = '';
+                } catch (error) { if (current(ticket)) status.textContent = error.message; }
+            }
+            async function loadBookings() {
+                if (busy || !yearInput.checkValidity()) return;
+                const ticket = ++sequence;
+                selected = null; preview.replaceChildren(); bookingSelect.replaceChildren();
+                status.textContent = t('domus', 'Loading…');
+                try {
+                    const rows = await Domus.Api.getBookings({propertyId, year: Number(yearInput.value)});
+                    if (!current(ticket)) return;
+                    const bookings = (rows || []).filter(row => !row.unitId && String(row.propertyId) === String(propertyId) && row.distributionKeyId);
+                    bookingSelect.innerHTML = bookings.map(row => '<option value="' + escape(row.id) + '">' + escape(row.description || '#' + row.id) + ' · ' + money(row.amount) + '</option>').join('');
+                    if (bookingId && bookings.some(row => String(row.id) === String(bookingId))) bookingSelect.value = String(bookingId);
+                    bookingId = null;
+                    await loadPreview();
+                } catch (error) { if (current(ticket)) status.textContent = error.message; }
+            }
+            async function mutate(operation) {
+                const permission = operation === 'finalize' ? 'finalizeDistributions' : 'reverseDistributions';
+                if (busy || !selected || !current(sequence) || !Domus.Access.require(permission)) return;
+                const envelope = selected;
+                const reason = preview.querySelector('#allocation-reason')?.value.trim() || '';
+                if (operation === 'reverse' && !reason) return;
+                const key = JSON.stringify([team, propertyId, envelope.bookingId, operation, envelope.previewToken, reason]);
+                const payload = operation === 'finalize' ? {previewToken: envelope.previewToken, requestId: requestId(key)} : {reason, requestId: requestId(key)};
+                const ticket = sequence;
+                setBusy(true); status.textContent = t('domus', 'Saving…');
+                try {
+                    const result = operation === 'finalize'
+                        ? await Domus.Api.finalizeAllocation(envelope.bookingId, payload)
+                        : await Domus.Api.reverseAllocation(envelope.bookingId, payload);
+                    if (!current(ticket)) return;
+                    render(result); status.textContent = '';
+                } catch (error) {
+                    if (current(ticket)) status.textContent = error.message;
+                } finally { if (!closed) setBusy(false); }
+            }
+            root.querySelector('#allocation-close').onclick = modal.close;
+            root.querySelector('#allocation-reload').onclick = () => bookingSelect.value ? loadPreview() : loadBookings();
+            yearInput.onchange = loadBookings;
+            bookingSelect.onchange = loadPreview;
+            loadBookings();
+        }
+        return {openModal};
+    })();
 
-        return { openModal };
+    Domus.AllocationReports = (function() {
+        function openModal(defaults = {}) {
+            if (!Domus.Role.isBuildingMgmtView()) return;
+            const escape = Domus.Utils.escapeHtml;
+            const team = Domus.state.managementContext?.activeTeamId;
+            let sequence = 0, closed = false, busy = false, selected = null;
+            const modal = Domus.UI.openModal({
+                title: t('domus', 'Allocation reports'), size: 'large',
+                onClose: () => { closed = true; sequence++; },
+                content: '<div class="domus-form">' + Domus.UI.buildFormTable([
+                    Domus.UI.buildFormRow({label: t('domus', 'Property'), content: '<select id="allocation-report-property"></select>'}),
+                    Domus.UI.buildFormRow({label: t('domus', 'Unit'), content: '<select id="allocation-report-unit"></select>'}),
+                    Domus.UI.buildFormRow({label: t('domus', 'Year'), content: '<input id="allocation-report-year" type="number" min="1900" max="9999" required value="' + escape(defaults.year || Domus.state.currentYear) + '">'})
+                ]) + '<p id="allocation-report-status" role="status"></p><button type="button" id="allocation-report-refresh">' + escape(t('domus', 'Refresh preview')) + '</button>' +
+                '<div id="allocation-report-report"></div><div id="allocation-report-actions"></div>' +
+                '<div class="domus-form-actions"><button type="button" id="allocation-report-close">' + escape(t('domus', 'Close')) + '</button></div></div>'
+            });
+            const root = modal.modalEl;
+            const property = root.querySelector('#allocation-report-property');
+            const unit = root.querySelector('#allocation-report-unit');
+            const year = root.querySelector('#allocation-report-year');
+            const status = root.querySelector('#allocation-report-status');
+            const reportElement = root.querySelector('#allocation-report-report');
+            const actions = root.querySelector('#allocation-report-actions');
+            const current = ticket => !closed && root.isConnected && ticket === sequence && team === Domus.state.managementContext?.activeTeamId && Domus.Role.isBuildingMgmtView();
+            const filters = () => ({propertyId: Number(property.value), unitId: unit.value ? Number(unit.value) : null, year: Number(year.value)});
+            const money = cents => escape(Domus.Utils.formatCurrency(cents / 100));
+            const option = (value, label) => '<option value="' + escape(value) + '">' + escape(label) + '</option>';
+            const setBusy = value => {
+                busy = value;
+                root.querySelectorAll('button, input, select, textarea').forEach(control => { if (control.id !== 'allocation-report-close') control.disabled = value; });
+                if (!value) updateActions();
+            };
+            const error = err => { status.textContent = err?.message || t('domus', 'An error occurred'); };
+            function updateActions() {
+                actions.innerHTML = '';
+                if (busy || !selected || !current(sequence)) return;
+                actions.innerHTML = '<div class="domus-form-actions"><button type="button" data-export="md">' + escape(t('domus', 'Download Markdown')) + '</button>' +
+                    '<button type="button" data-export="csv">' + escape(t('domus', 'Download CSV')) + '</button></div>';
+                if (!Domus.Access.can('addDocuments')) return;
+                actions.innerHTML += '<p>' + escape(t('domus', 'Each save creates another document copy. After an error, check Documents before trying again.')) + '</p>' +
+                    '<div class="domus-form-actions"><button type="button" data-save="md">' + escape(t('domus', 'Save Markdown as document')) + '</button>' +
+                    '<button type="button" data-save="csv">' + escape(t('domus', 'Save CSV as document')) + '</button></div>';
+            }
+            function render() {
+                reportElement.innerHTML = '';
+                if (!selected) { updateActions(); return; }
+                const report = selected;
+                status.textContent = report.provisional
+                    ? t('domus', 'Provisional allocation report') : t('domus', 'Allocation report');
+                let html = '<p>' + escape(report.property.name) + ' · ' + escape(report.year) + '</p>';
+                (report.warnings || []).forEach(message => { html += '<p class="domus-error">' + escape(message) + '</p>'; });
+                (report.units || []).forEach(item => {
+                    html += '<p><strong>' + escape(item.label) + '</strong></p>';
+                    (item.ownerAssignments || []).forEach(assignment => {
+                        html += '<p>' + escape(t('domus', 'Owner contacts')) + ': ' + escape(assignment.contacts.map(contact => contact.name).join(', ')) + ' (' +
+                            escape(assignment.startDate) + ' – ' + escape(assignment.endDate || t('domus', 'Ongoing')) + ')</p>';
+                    });
+                });
+                const statusLabels = {draft: t('domus', 'Draft'), finalized: t('domus', 'Finalized'), reversed: t('domus', 'Reversed'), unverified: t('domus', 'Unverified'), direct: t('domus', 'Unit allocation')};
+                const rows = [];
+                (report.rows || []).forEach(row => {
+                    rows.push([escape(row.source.date || ''), escape(row.source.description || ''), escape(row.accountLabel), escape(row.distributionKey?.name || t('domus', 'Unit allocation')),
+                        escape(statusLabels[row.status] || row.status), {content: money(row.sourceCents), alignRight: true}, {content: money(row.amountCents), alignRight: true}]);
+                    const keyConfig = row.distributionKey?.config;
+                    const configSummary = Array.isArray(keyConfig)
+                        ? keyConfig.map(part => Domus.Distributions.getTypeLabel(part.type) + ': ' + String(part.weight)).join(' · ')
+                        : keyConfig?.base !== undefined ? t('domus', 'Base') + ': ' + String(keyConfig.base) : '';
+                    if (row.distributionKey) rows.push(['', escape(Domus.Distributions.getTypeLabel(row.distributionKey.type) || ''), '', escape(configSummary),
+                        escape(row.distributionKey.validFrom || '') + ' – ' + escape(row.distributionKey.validTo || t('domus', 'Ongoing')), '', '']);
+                    const details = (row.shares || []).map(share => escape(share.unitLabel || String(share.unitId)) + ': ' +
+                        (share.shareValue !== null && share.shareValue !== undefined ? escape(String(share.shareValue)) + ' / ' + escape(String(share.shareBase)) + ' · ' : '') +
+                        money(row.reversal ? 0 : Math.round(share.amount * 100))).join('<br>');
+                    rows.push(['', escape(row.period?.from || '') + ' – ' + escape(row.period?.to || ''), '', details, '', '', '']);
+                    if (row.reversal) rows.push(['', escape(t('domus', 'Reversal reason')) + ': ' + escape(row.reversal.reason), '', '', '', '', '']);
+                });
+                html += '<div class="domus-table">' + Domus.UI.buildTable([t('domus', 'Date'), t('domus', 'Description'), t('domus', 'Account'), t('domus', 'Distribution'), t('domus', 'Status'), t('domus', 'Source amount'), t('domus', 'Amount')], rows) + '</div>';
+                const summaries = (report.accountTotals || []).map(item => [escape(item.accountLabel), {content: money(item.amountCents), alignRight: true}]);
+                summaries.push([escape(t('domus', 'Total')), {content: money(report.totals.amountCents), alignRight: true}]);
+                html += '<div class="domus-table">' + Domus.UI.buildTable([t('domus', 'Account subtotal'), t('domus', 'Amount')], summaries) + '</div>' +
+                    '<p>' + escape(t('domus', 'Source amount')) + ': ' + money(report.totals.sourceCents) + ' · ' + escape(t('domus', 'Allocated amount')) + ': ' + money(report.totals.allocatedCents) + ' · ' +
+                    escape(t('domus', 'Unrepresented amount')) + ': ' + money(report.totals.unrepresentedCents) + '</p>';
+                reportElement.innerHTML = html;
+                updateActions();
+            }
+            async function reload(loadUnits = false, initialUnit = '') {
+                const ticket = ++sequence;
+                selected = null; reportElement.innerHTML = ''; actions.innerHTML = '';
+                status.textContent = t('domus', 'Loading…');
+                try {
+                    if (loadUnits) {
+                        unit.innerHTML = option('', t('domus', 'Property allocation overview'));
+                        const list = await Domus.Api.getUnits(property.value);
+                        if (!current(ticket)) return;
+                        unit.innerHTML += (list || []).map(item => option(item.id, item.label)).join('');
+                        if ([...unit.options].some(item => item.value === String(initialUnit))) unit.value = String(initialUnit);
+                    }
+                    if (!property.value || !year.checkValidity()) { status.textContent = t('domus', 'Select a property and valid year.'); return; }
+                    const report = await Domus.Api.getAllocationReport(filters());
+                    if (!current(ticket)) return;
+                    selected = report;
+                    render();
+                } catch (err) { if (current(ticket)) error(err); }
+            }
+            actions.addEventListener('click', async event => {
+                const button = event.target.closest('button');
+                if (!button || busy || !selected || !current(sequence)) return;
+                const ticket = sequence;
+                const displayed = selected;
+                const selectedFilters = filters();
+                if (button.dataset.save && !Domus.Access.require('addDocuments')) return;
+                setBusy(true);
+                try {
+                    if (button.dataset.export) {
+                        const format = button.dataset.export;
+                        const blob = await Domus.Api.downloadAllocationReport({...selectedFilters, previewToken: displayed.previewToken}, format);
+                        if (!current(ticket)) return;
+                        const url = URL.createObjectURL(blob); const link = document.createElement('a');
+                        link.href = url; link.download = 'Allocation_' + selectedFilters.propertyId + '_' + (selectedFilters.unitId || 'property') + '_' + selectedFilters.year + '.' + format;
+                        link.click(); setTimeout(() => URL.revokeObjectURL(url), 1000);
+                    } else if (button.dataset.save) {
+                        await Domus.Api.saveAllocationReport({...selectedFilters, format: button.dataset.save, previewToken: displayed.previewToken});
+                        if (current(ticket)) status.textContent = t('domus', 'Allocation report saved to Documents.');
+                    }
+                } catch (err) { if (current(ticket)) error(err); }
+                finally { if (current(ticket)) { busy = false; root.querySelectorAll('button, input, select, textarea').forEach(control => { control.disabled = false; }); updateActions(); } }
+            });
+            root.querySelector('#allocation-report-close').addEventListener('click', modal.close);
+            root.querySelector('#allocation-report-refresh').addEventListener('click', () => property.value ? reload() : loadProperties());
+            property.addEventListener('change', () => reload(true));
+            unit.addEventListener('change', () => reload());
+            year.addEventListener('change', () => reload());
+            function loadProperties() {
+                const ticket = ++sequence;
+                status.textContent = t('domus', 'Loading…');
+                Domus.Api.getProperties().then(list => {
+                    if (!current(ticket)) return;
+                    property.innerHTML = (list || []).map(item => option(item.id, item.name)).join('');
+                    if ([...property.options].some(item => item.value === String(defaults.propertyId))) property.value = String(defaults.propertyId);
+                    if (!property.value) { status.textContent = t('domus', 'No properties available.'); return; }
+                    reload(true, defaults.unitId || '');
+                }).catch(err => { if (current(ticket)) error(err); });
+            }
+            loadProperties();
+        }
+        return {openModal};
     })();
 
     /**

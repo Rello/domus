@@ -18,6 +18,102 @@ use PHPUnit\Framework\TestCase;
 use Symfony\Component\Console\Output\OutputInterface;
 
 class DomusMigrationRoundTripTest extends TestCase {
+    /** @dataProvider assignmentArchives */
+    public function testLegacyRentalDefaultAndExplicitAssignmentType(array $types, string $rent, ?string $explicitType, string $expectedType, bool $reject): void {
+        $db = new TransferDatabase();
+        $payload = ['units' => [['id' => 5, 'label' => 'Unit']],
+            'tenancies' => [['id' => 9, 'unit_id' => 5, 'start_date' => '2026-01-01', 'base_rent' => $rent]],
+            'partners' => [], 'partnerRelations' => []];
+        if ($explicitType !== null) $payload['tenancies'][0]['assignment_type'] = $explicitType;
+        foreach ($types as $i => $type) {
+            $payload['partners'][] = ['id' => 20 + $i, 'partner_type' => $type, 'name' => 'Contact'];
+            $payload['partnerRelations'][] = ['id' => 30 + $i, 'type' => 'tenancy', 'relation_id' => 9, 'partner_id' => 20 + $i];
+        }
+        if ($reject) $this->expectException(UserMigrationException::class);
+        $this->service($db)->import($this->user('target'), $this->source(json_encode($payload)), $this->createMock(OutputInterface::class));
+        $saved = $db->tables['domus_tenancies'][0];
+        self::assertSame($expectedType, $saved['assignment_type']);
+        self::assertSame($rent, $saved['base_rent']);
+        self::assertCount(count($types), $db->tables['domus_partner_rel'] ?? []);
+    }
+
+    public static function assignmentArchives(): array {
+        return [
+            [['tenant'], '500', null, 'tenancy', false],
+            [[], '500', null, 'tenancy', false],
+            [['owner'], '0', 'ownership', 'ownership', false],
+            [['owner', 'tenant'], '0', 'ownership', 'ownership', true],
+            [['owner'], '500', 'ownership', 'ownership', true],
+            [['owner'], '0', 'tenancy', 'tenancy', true],
+            [['tenant'], '500', 'unknown', 'tenancy', true],
+        ];
+    }
+
+    /** @dataProvider immutableAllocationFields */
+    public function testAllocationHistoryExportStopsBeforeWritingFiles(string $field, string $value): void {
+        $db = new TransferDatabase();
+        $db->tables['domus_bookings'] = [['id' => 1, 'user_id' => 'source', $field => $value]];
+        $before = $db->tables;
+        $files = $this->createMock(DocumentFiles::class);
+        $files->expects(self::never())->method('export');
+        $destination = $this->createMock(IExportDestination::class);
+        $destination->expects(self::never())->method('addFileContents');
+        try {
+            $this->service($db, $files)->export($this->user('source'), $destination, $this->createMock(OutputInterface::class));
+            self::fail('Immutable allocation history cannot be exported without a remapping contract.');
+        } catch (UserMigrationException $e) {
+            self::assertStringContainsString('allocation snapshots or reversals', $e->getPrevious()->getMessage());
+            self::assertSame($before, $db->tables);
+        }
+    }
+
+    /** @dataProvider immutableAllocationFields */
+    public function testAllocationHistoryImportStopsBeforeFilesOrDatabaseWrites(string $field, string $value): void {
+        $db = new TransferDatabase();
+        $files = $this->createMock(DocumentFiles::class);
+        $files->expects(self::never())->method('import');
+        $payload = ['bookings' => [['id' => 1, $field => $value]]];
+        try {
+            $this->service($db, $files)->import($this->user('target'), $this->source(json_encode($payload)), $this->createMock(OutputInterface::class));
+            self::fail('Immutable allocation history cannot be imported without a remapping contract.');
+        } catch (UserMigrationException $e) {
+            self::assertStringContainsString('allocation snapshots or reversals', $e->getPrevious()->getMessage());
+            self::assertSame([], $db->tables);
+            self::assertSame(0, $db->commits);
+            self::assertSame(0, $db->rollbacks);
+        }
+    }
+
+    public static function immutableAllocationFields(): array {
+        return [
+            ['allocation_snapshot', '{"schemaVersion":1,"bookingId":1,"unitInputs":[{"unitId":5}]}'],
+            ['allocation_reversal', '{"originalBookingId":1}'],
+            ['allocation_snapshot', 'malformed retained history'],
+        ];
+    }
+
+    public function testOrdinaryBookingWithEmptyAllocationColumnsRemainsPortable(): void {
+        $db = new TransferDatabase();
+        $db->tables = [
+            'domus_units' => [['id' => 5, 'user_id' => 'source', 'label' => 'Unit']],
+            'domus_bookings' => [['id' => 1, 'user_id' => 'source', 'unit_id' => 5,
+                'amount' => '12.50', 'allocation_snapshot' => null, 'allocation_reversal' => '']],
+        ];
+        $service = $this->service($db);
+        $destination = $this->createMock(IExportDestination::class);
+        $archive = '';
+        $destination->method('addFileContents')->willReturnCallback(function ($path, $contents) use (&$archive) { $archive = $contents; });
+        $output = $this->createMock(OutputInterface::class);
+        $service->export($this->user('source'), $destination, $output);
+        $db->tables = [];
+        $service->import($this->user('target'), $this->source($archive), $output);
+        $saved = $db->tables['domus_bookings'][0];
+        self::assertSame('12.50', $saved['amount']);
+        self::assertNull($saved['allocation_snapshot']);
+        self::assertSame('', $saved['allocation_reversal']);
+        self::assertSame('target', $saved['user_id']);
+    }
+
     public function testMappedOwnerCannotExportThroughUserMigration(): void {
         $db = new TransferDatabase();
         $db->tables['domus_units'] = [['id' => 1, 'user_id' => 'source', 'team_id' => 'team-a']];

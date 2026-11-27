@@ -94,6 +94,7 @@ class TenancyService {
     }
 
     public function createTenancy(array $data, string $userId, string $role): Tenancy {
+        $data['assignmentType'] = $this->permissionService->isBuildingManagement($role) ? 'ownership' : 'tenancy';
         $data = $this->permissionService->guardTenancyFinancialFields($role, $data);
         $this->assertTenancyInput($data, $userId, $role);
         $startDate = $this->parseDate($data['startDate'] ?? null);
@@ -107,6 +108,7 @@ class TenancyService {
     private function persistReplacement(array $data, \DateTimeImmutable $startDate, string $userId, string $role, ?Tenancy $reference = null): Tenancy {
         $now = time();
         $tenancy = new Tenancy();
+        $tenancy->setAssignmentType($data['assignmentType']);
         $tenancy->setUserId($userId);
         $tenancy->setUnitId((int)$data['unitId']);
         $tenancy->setStartDate($data['startDate']);
@@ -123,10 +125,10 @@ class TenancyService {
             if ($reference !== null) {
                 $this->closeOverlappingTenancies($reference, $data['partnerIds'], $startDate, $userId);
             }
-            $endedTenancies = $this->closeEarlierOverlappingTenanciesForUnit((int)$data['unitId'], $startDate, $userId);
+            $endedTenancies = $this->closeEarlierOverlappingTenanciesForUnit((int)$data['unitId'], $startDate, $userId, $tenancy->getAssignmentType());
             $inserted = $this->tenancyMapper->insert($tenancy);
             $this->syncPartnerRelations($inserted, $data['partnerIds'] ?? [], $userId, $role);
-            if ($reference === null) {
+            if ($reference === null && $tenancy->isRental()) {
                 $this->tenantChange?->created($inserted, $userId, $endedTenancies);
             }
             $this->connection->commit();
@@ -142,7 +144,9 @@ class TenancyService {
     public function changeConditions(int $id, array $data, string $userId, string $role): Tenancy {
         $existing = $this->getTenancyForUser($id, $userId);
 
+        $this->assertAssignmentView($existing, $role);
         $mergedData = [
+            'assignmentType' => $existing->getAssignmentType(),
             'unitId' => $existing->getUnitId(),
             'startDate' => $data['startDate'] ?? null,
             'endDate' => $data['endDate'] ?? null,
@@ -166,6 +170,10 @@ class TenancyService {
 
     public function updateTenancy(int $id, array $data, string $userId, string $role): Tenancy {
         $tenancy = $this->getTenancyForUser($id, $userId);
+        $this->assertAssignmentView($tenancy, $role);
+        if (isset($data['assignmentType']) && $data['assignmentType'] !== $tenancy->getAssignmentType()) {
+            throw new \InvalidArgumentException($this->l10n->t('Assignment type cannot be changed.'));
+        }
         $oldUnitId = $tenancy->getUnitId();
         $oldPartners = $tenancy->getPartnerIds() ?? [];
         $data = $this->permissionService->guardTenancyFinancialFields($role, $data);
@@ -220,6 +228,13 @@ class TenancyService {
         return 'active';
     }
 
+    private function assertAssignmentView(Tenancy $tenancy, string $role): void {
+        $expected = $this->permissionService->isBuildingManagement($role) ? 'ownership' : 'tenancy';
+        if ($tenancy->getAssignmentType() !== $expected) {
+            throw new \InvalidArgumentException($this->l10n->t('Partner type does not match the current role.'));
+        }
+    }
+
     private function parseDate(?string $value): ?\DateTimeImmutable {
         return InputValidation::date($value);
     }
@@ -234,9 +249,11 @@ class TenancyService {
     }
 
     public function enrichUnitTenancies(Unit $unit, array $tenancies): void {
+        $unit->setOwnerAssignments(array_values(array_filter($tenancies, fn(Tenancy $row) => $row->getAssignmentType() === 'ownership')));
         $groups = ['active' => [], 'future' => [], 'historical' => []];
         $today = new \DateTimeImmutable('today');
         foreach ($tenancies as $tenancy) {
+            if (!$tenancy->isRental()) continue;
             $groups[$this->getStatus($tenancy, $today)][] = $tenancy;
         }
         usort($groups['active'], static fn(Tenancy $a, Tenancy $b) => strcmp($b->getStartDate(), $a->getStartDate()));
@@ -261,6 +278,7 @@ class TenancyService {
     public function sumTenanciesForYear(array $tenancies, int $year): array {
         $sums = ['1000' => 0.0, '1001' => 0.0];
         foreach ($tenancies as $tenancy) {
+            if (!$tenancy->isRental()) continue;
             $months = TenancyPeriod::monthsWithinYear($tenancy->getStartDate(), $tenancy->getEndDate(), $year);
             $sums['1000'] += $months * (float)$tenancy->getBaseRent();
             $sums['1001'] += $months * (float)($tenancy->getServiceCharge() ?? 0.0);
@@ -295,11 +313,17 @@ class TenancyService {
         if ($this->permissionService->isBuildingManagement($role) && $unit->getPropertyId() === null) {
             throw new \InvalidArgumentException($this->l10n->t('Property is required for building management tenancies.'));
         }
+        if (($data['assignmentType'] ?? 'tenancy') === 'ownership' && empty($data['partnerIds'])) {
+            throw new \InvalidArgumentException($this->l10n->t('Select at least one owner contact.'));
+        }
         if (isset($data['partnerIds'])) {
             foreach ($data['partnerIds'] as $partnerId) {
                 $partner = $this->partnerMapper->findForUser((int)$partnerId, $userId);
                 if (!$partner) {
                     throw new ResourceNotFoundException($this->l10n->t('Partner not found.'));
+                }
+                if ($partner->getTeamId() !== $unit->getTeamId()) {
+                    throw new \InvalidArgumentException($this->l10n->t('Contact and unit must belong to the same Team.'));
                 }
                 $this->permissionService->assertPartnerMatchesRole($role, $partner->getPartnerType());
             }
@@ -369,6 +393,7 @@ class TenancyService {
         $newEndDate = $newStartDate->modify('-1 day');
 
         foreach ($tenancies as $tenancy) {
+            if ($tenancy->getAssignmentType() !== $reference->getAssignmentType()) continue;
             $relations = $this->partnerRelMapper->findForTenancy($tenancy->getId(), $userId);
             $tenancyPartnerIds = array_map(fn(PartnerRel $relation) => $relation->getPartnerId(), $relations);
 
@@ -377,7 +402,7 @@ class TenancyService {
             }
 
             $existingStart = $this->parseDate($tenancy->getStartDate());
-            if ($existingStart === null || $existingStart > $newStartDate) {
+            if ($existingStart === null || $existingStart >= $newStartDate) {
                 continue;
             }
 
@@ -392,12 +417,13 @@ class TenancyService {
         }
     }
 
-    private function closeEarlierOverlappingTenanciesForUnit(int $unitId, \DateTimeImmutable $newStartDate, string $userId): array {
+    private function closeEarlierOverlappingTenanciesForUnit(int $unitId, \DateTimeImmutable $newStartDate, string $userId, string $assignmentType): array {
         $endedTenancies = [];
         $tenancies = $this->tenancyMapper->findByUser($userId, $unitId);
         $newEndDate = $newStartDate->modify('-1 day');
 
         foreach ($tenancies as $tenancy) {
+            if ($tenancy->getAssignmentType() !== $assignmentType) continue;
             $existingEnd = $this->parseDate($tenancy->getEndDate());
             if ($existingEnd !== null && $existingEnd < $newStartDate) {
                 continue;

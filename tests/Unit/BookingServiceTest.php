@@ -18,6 +18,7 @@ use OCA\Domus\Db\Property;
 use OCA\Domus\Db\PropertyMapper;
 use OCA\Domus\Db\Unit;
 use OCA\Domus\Db\UnitMapper;
+use OCA\Domus\Exception\ConflictException;
 use OCA\Domus\Service\AccountService;
 use OCA\Domus\Service\BookingService;
 use OCA\Domus\Service\BookingYearService;
@@ -25,6 +26,82 @@ use OCP\IL10N;
 use PHPUnit\Framework\TestCase;
 
 class BookingServiceTest extends TestCase {
+    public function testCopiesOnlySelectedDirectBookingsAndSkipsMatchingBookingsOnRetry(): void {
+        $source = $this->createDraftBooking();
+        $source->setUnitId(4);
+        $source->setDate('2024-02-29');
+        $source->setDeliveryDate('2024-03-12');
+        $source->setPeriodFrom('2023-12-01');
+        $source->setPeriodTo('2024-02-29');
+        $source->setDescription('Regular charge');
+        $source->setHasDocuments(true);
+        $other = clone $source;
+        $other->setId(8);
+        $other->setDescription('One-off charge');
+        $allocation = clone $source;
+        $allocation->setId(9);
+        $allocation->setSourcePropertyBookingId(50);
+
+        $destination = [];
+        $mapper = $this->createMock(BookingMapper::class);
+        $mapper->method('findByUser')->willReturnCallback(function (string $user, array $filter) use ($source, $other, $allocation, &$destination): array {
+            self::assertSame('user1', $user);
+            self::assertSame(4, $filter['unitId']);
+            return match ($filter['year']) {
+                2024 => [$source, $other, $allocation],
+                2025 => $destination,
+            };
+        });
+        $mapper->expects($this->once())->method('insert')->willReturnCallback(function (Booking $booking) use (&$destination): Booking {
+            self::assertSame(2025, $booking->getYear());
+            self::assertSame('2025-02-28', $booking->getDate());
+            self::assertSame('2025-03-12', $booking->getDeliveryDate());
+            self::assertSame('2024-12-01', $booking->getPeriodFrom());
+            self::assertSame('2025-02-28', $booking->getPeriodTo());
+            self::assertSame('Regular charge', $booking->getDescription());
+            self::assertSame(120.50, $booking->getAmount());
+            self::assertSame(9, $booking->getPropertyId());
+            self::assertSame('draft', $booking->getStatus());
+            self::assertFalse($booking->getHasDocuments());
+            self::assertNull($booking->getSourcePropertyBookingId());
+            $destination[] = $booking;
+            return $booking;
+        });
+        $service = $this->createService(bookingMapper: $mapper);
+        $preview = $service->previewPreviousYear(4, 2025, 'user1');
+        self::assertSame([7, 8], array_column($preview, 'id'));
+        $selection = [7 => $preview[0]['fingerprint']];
+        self::assertSame(1, $service->copyPreviousYear(4, 2025, $selection, 'user1'));
+        self::assertSame(0, $service->copyPreviousYear(4, 2025, $selection, 'user1'));
+        self::assertTrue($service->previewPreviousYear(4, 2025, 'user1')[0]['alreadyExists']);
+    }
+
+    public function testCopyChecksDestinationLockBeforeReadingOrInsertingCandidates(): void {
+        $mapper = $this->createMock(BookingMapper::class);
+        $mapper->expects($this->never())->method('findByUser');
+        $mapper->expects($this->never())->method('insert');
+        $years = $this->createMock(BookingYearService::class);
+        $years->expects($this->once())->method('isYearClosedForBookingScope')->with(2025, 9, 4)->willReturn(true);
+        $service = $this->createService(bookingMapper: $mapper, bookingYearService: $years);
+
+        $this->expectExceptionMessage('Bookings cannot be changed in a closed year.');
+        $service->copyPreviousYear(4, 2025, [7 => 'fingerprint'], 'user1');
+    }
+
+    public function testCopyRejectsSourceBookingThatChangedAfterReview(): void {
+        $source = $this->createDraftBooking();
+        $source->setUnitId(4);
+        $mapper = $this->createMock(BookingMapper::class);
+        $mapper->method('findByUser')->willReturnCallback(fn(string $user, array $filter) => $filter['year'] === 2024 ? [$source] : []);
+        $mapper->expects($this->never())->method('insert');
+        $service = $this->createService(bookingMapper: $mapper);
+        $preview = $service->previewPreviousYear(4, 2025, 'user1');
+        $source->setAmount(150);
+
+        $this->expectException(ConflictException::class);
+        $service->copyPreviousYear(4, 2025, [7 => $preview[0]['fingerprint']], 'user1');
+    }
+
     public function testBookingClosureStateUsesTheExistingBookingScope(): void {
         foreach ([false, true] as $closed) {
             $booking = $this->createDraftBooking();
@@ -230,6 +307,27 @@ class BookingServiceTest extends TestCase {
         $this->createService(bookingMapper: $mapper)->updateBooking(7, ['unitId' => 4], 'user1');
     }
 
+    public function testFinalizedSourcesAndGeneratedPostingsCannotBeDeletedOrEdited(): void {
+        foreach (['distributed', 'locked', 'snapshot', 'child'] as $kind) {
+            foreach (['update', 'delete'] as $action) {
+                $booking = $this->createDraftBooking();
+                if ($kind === 'snapshot') $booking->setAllocationSnapshot('{}');
+                elseif ($kind === 'child') $booking->setSourcePropertyBookingId(99);
+                else $booking->setStatus($kind);
+                $mapper = $this->createMock(BookingMapper::class);
+                $mapper->method('findForUser')->willReturn($booking);
+                $mapper->expects(self::never())->method('update');
+                $mapper->expects(self::never())->method('delete');
+                $service = $this->createService(bookingMapper: $mapper);
+                try {
+                    if ($action === 'update') $service->updateBooking(7, ['description' => 'Changed'], 'user1');
+                    else $service->deleteBooking(7, 'user1');
+                    self::fail('Allocation history must remain immutable');
+                } catch (\OCA\Domus\Exception\ConflictException) { self::assertTrue(true); }
+            }
+        }
+    }
+
     private function createService(
         ?BookingMapper $bookingMapper = null,
         ?DocumentLinkMapper $documentLinkMapper = null,
@@ -261,6 +359,8 @@ class BookingServiceTest extends TestCase {
         $keyMapper = $this->createMock(DistributionKeyMapper::class);
         $keyMapper->method('findForUser')->willReturn($key);
 
+        $bookingMapper ??= $this->createMock(BookingMapper::class);
+        $bookingMapper->method('withFinancialLocks')->willReturnCallback(static fn($properties, $units, $user, $operation) => $operation());
         return new BookingService(
             $bookingMapper ?? $this->createMock(BookingMapper::class),
             $documentLinkMapper ?? $this->createMock(DocumentLinkMapper::class),

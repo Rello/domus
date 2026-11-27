@@ -38,6 +38,8 @@ class Unit extends Entity implements JsonSerializable {
     protected $createdAt;
     protected $updatedAt;
 
+    private array $ownerAssignments = [];
+    public function setOwnerAssignments(array $rows): void { $this->ownerAssignments = $rows; }
     private array $activeTenancies = [];
     private array $futureTenancies = [];
     private ?Tenancy $currentTenancy = null;
@@ -86,6 +88,7 @@ class Unit extends Entity implements JsonSerializable {
             'resolvedImageUrl' => $this->resolvedImageUrl,
             'createdAt' => $this->createdAt,
             'updatedAt' => $this->updatedAt,
+            'ownerAssignments' => $this->ownerAssignments,
             'activeTenancies' => $this->activeTenancies,
             'futureTenancies' => $this->futureTenancies,
             'currentTenancy' => $this->currentTenancy,

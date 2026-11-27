@@ -488,6 +488,94 @@
             });
         }
 
+        function openPreviousYearCopy(unitId, year, onCopied) {
+            if (!Domus.Access.require('editBookings')) return;
+            const escape = Domus.Utils.escapeHtml;
+            const modal = Domus.UI.openModal({
+                title: t('domus', 'Copy bookings to {year}', {year}),
+                description: t('domus', 'Select bookings from {year} to copy as drafts.', {year: year - 1}),
+                size: 'booking-copy',
+                content: '<form class="domus-form domus-booking-copy">' +
+                    '<div data-copy-choices></div><p data-copy-error role="alert"></p>' +
+                    '<button type="button" data-copy-reload hidden>' + escape(t('domus', 'Reload bookings')) + '</button>' +
+                    '<div class="domus-form-actions">' +
+                    '<button type="button" data-copy-cancel>' + escape(t('domus', 'Cancel')) + '</button>' +
+                    '<button type="submit" class="primary" disabled>' + escape(t('domus', 'Copy selected bookings')) + '</button>' +
+                    '</div></form>'
+            });
+            const form = modal.modalEl.querySelector('form');
+            const choices = form.querySelector('[data-copy-choices]');
+            const error = form.querySelector('[data-copy-error]');
+            const reload = form.querySelector('[data-copy-reload]');
+            const submit = modal.modalEl.querySelector('[type="submit"]');
+            let candidates = [];
+            let saving = false;
+            const updateSubmit = () => {
+                submit.disabled = saving || !choices.querySelector('input:checked');
+            };
+
+            async function loadCandidates() {
+                error.textContent = '';
+                reload.hidden = true;
+                choices.innerHTML = '<p role="status">' + escape(t('domus', 'Loading bookings…')) + '</p>';
+                updateSubmit();
+                try {
+                    candidates = await Domus.Api.previewPreviousYearBookings(unitId, year);
+                    choices.innerHTML = candidates.length ? candidates.map((candidate, index) => {
+                        const booking = candidate.booking;
+                        const account = formatAccount(booking) || t('domus', 'Unknown account');
+                        const status = candidate.alreadyExists
+                            ? t('domus', 'Matching booking already exists')
+                            : candidate.unavailableReason;
+                        return '<div class="domus-checkbox-row">' +
+                            '<input type="checkbox" class="checkbox" id="domus-copy-booking-' + index + '" value="' + index + '"' +
+                            (status ? ' disabled' : '') + '>' +
+                            '<label for="domus-copy-booking-' + index + '">' +
+                            '<span class="domus-booking-copy-details"><strong>' + escape(account) + '</strong>' +
+                            (booking.description ? '<span>' + escape(booking.description) + '</span>' : '') +
+                            (status ? '<span>' + escape(status) + '</span>' : '') + '</span>' +
+                            '<span class="domus-booking-copy-amount">' + escape(Domus.Utils.formatCurrency(booking.amount)) +
+                            '</span></label></div>';
+                    }).join('') : '<p>' + escape(t('domus', 'No bookings available to copy from {year}.', {year: year - 1})) + '</p>';
+                } catch (err) {
+                    choices.replaceChildren();
+                    error.textContent = err.message;
+                    reload.hidden = false;
+                }
+            }
+
+            reload.addEventListener('click', loadCandidates);
+            choices.addEventListener('change', updateSubmit);
+            modal.modalEl.querySelector('[data-copy-cancel]').addEventListener('click', () => modal.requestClose());
+            form.addEventListener('submit', async event => {
+                event.preventDefault();
+                if (submit.disabled) return;
+                const selection = Object.fromEntries(Array.from(choices.querySelectorAll('input:checked'), input => {
+                    const {id, fingerprint} = candidates[Number(input.value)];
+                    return [id, fingerprint];
+                }));
+                saving = true;
+                updateSubmit();
+                error.textContent = '';
+                reload.hidden = true;
+                try {
+                    const {count} = await Domus.Api.copyPreviousYearBookings(unitId, year, selection);
+                    modal.close('saved');
+                    Domus.UI.showNotification(count
+                        ? t('domus', 'Bookings copied.')
+                        : t('domus', 'Matching bookings already exist in {year}.', {year}), 'success');
+                    onCopied();
+                } catch (err) {
+                    error.textContent = err.message;
+                    reload.hidden = false;
+                } finally {
+                    saving = false;
+                    updateSubmit();
+                }
+            });
+            loadCandidates();
+        }
+
         function buildImportPanel() {
             const columnsLabel = Domus.Utils.escapeHtml(t('domus', 'Columns (in order): {columns}', {
                 columns: bookingCsvColumns.join(', ')
@@ -1418,7 +1506,11 @@
 
                     const modal = Domus.UI.openModal({
                         title,
-                        headerActions: readOnly ? ['<span class="domus-badge domus-badge-alert">' + Domus.Utils.escapeHtml(t('domus', 'Year already closed')) + '</span>'] : [],
+                        headerActions: [
+                            ...(readOnly ? ['<span class="domus-badge domus-badge-alert">' + Domus.Utils.escapeHtml(t('domus', 'Year already closed')) + '</span>'] : []),
+                            ...(bookingEditMode && defaults.propertyId && !defaults.unitId && defaults.distributionKeyId && Domus.Role.isBuildingMgmtView()
+                                ? [Domus.UI.buildModalAction(t('domus', 'Cost allocation'), () => Domus.Allocations.openModal(defaults.propertyId, Number(defaults.date.slice(0, 4)), editBookingId))] : [])
+                        ],
                         content: buildBookingForm({ accountOptions, propertyOptions, unitOptions }, defaults, {
                             multiEntry,
                             readOnly,
@@ -2286,7 +2378,7 @@
             return { entries, error };
         }
 
-        return { renderList, renderInline, bindInlineTables, openCreateModal, openEditModal };
+        return { renderList, renderInline, bindInlineTables, openCreateModal, openEditModal, openPreviousYearCopy };
     })();
 
     /**

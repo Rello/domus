@@ -160,7 +160,7 @@ async function main() {
             await dialog.locator('.domus-settlement-review').waitFor();
             assert.equal(await dialog.locator('.domus-guided-step.is-current').innerText(), 'Review');
             assert.equal(await dialog.locator('.domus-settlement-review dt').count(), 0);
-            assert.deepEqual(await dialog.locator('.domus-settlement-report-row button').allTextContents(), ['Open']);
+            assert.deepEqual(await dialog.locator('.domus-settlement-report-row button').allTextContents(), ['Open document']);
             const centers = await dialog.locator('.domus-settlement-report-row').evaluate(el =>
                 [...el.children].map(child => { const rect = child.getBoundingClientRect(); return rect.top + rect.height / 2; })
             );
@@ -168,7 +168,7 @@ async function main() {
             assert.equal(await dialog.locator('#domus-settlement-preview').count(), 0);
             assert.equal(await dialog.locator(':scope > .domus-modal-footer #domus-settlement-close').count(), 1);
             await page.evaluate(() => { window.open = (...args) => { window.openedReport = args; }; });
-            await dialog.getByRole('button', {name: 'Open', exact: true}).click();
+            await dialog.getByRole('button', {name: 'Open document', exact: true}).click();
             assert.deepEqual(await page.evaluate(() => window.openedReport), ['http://domus.test/report', '_blank', 'noopener,noreferrer']);
             const layout = await dialog.evaluate(el => ({width: el.clientWidth, scroll: el.scrollWidth}));
             assert.ok(layout.scroll <= layout.width, JSON.stringify(layout));
@@ -216,12 +216,12 @@ async function main() {
         assert.ok(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth));
     });
 
-    await test('tenancy completion excludes financial fields in building management', async page => {
+    await test('owner assignment completion excludes financial fields in building management', async page => {
         await page.evaluate(() => {
-            Domus.Api.get = async () => ({id: 1, unitId: 1, unitLabel: 'Test unit', partnerIds: [2], startDate: '2025-01-01', conditions: 'Standard terms', status: 'active'});
+            Domus.Api.get = async () => ({assignmentType: 'ownership', id: 1, unitId: 1, unitLabel: 'Test unit', partnerIds: [2], startDate: '2025-01-01', conditions: 'Standard terms', status: 'active'});
             return Domus.Tenancies.renderDetail(1);
         });
-        assert.equal(await page.locator('#domus-tenancy-details').getAttribute('aria-label'), 'Tenancy details (4/4)');
+        assert.equal(await page.locator('#domus-tenancy-details').getAttribute('aria-label'), 'Owner assignment (4/4)');
     }, 'buildingMgmt');
 
     await test('failed entity images have an accessible fallback', async page => {
@@ -522,8 +522,8 @@ async function main() {
         const sections = page.getByRole('navigation', {name: 'Unit sections'});
         await sections.getByRole('link', {name: 'Finances'}).click();
         await page.getByRole('heading', {name: 'Finances'}).waitFor();
-        await sections.getByRole('link', {name: 'Owners'}).click();
-        await page.getByRole('heading', {name: 'Owners'}).waitFor();
+        await sections.getByRole('link', {name: 'Owner assignments'}).click();
+        await page.getByRole('heading', {name: 'Owner assignments'}).waitFor();
     }, 'buildingMgmt');
 
     await test('unit section switch restores its financial year without moving focus or scroll', async page => {
@@ -562,6 +562,70 @@ async function main() {
         await page.waitForFunction(() => document.querySelector('.domus-stat-year-selected')?.dataset.statYear === '2025');
     });
 
+
+    await test('unit year copies only reviewed selections and refreshes bookings', async page => {
+        await page.evaluate(() => {
+            Domus.Accounts.label = () => 'Maintenance';
+            const candidates = [
+                {id: 51, fingerprint: 'recurring', booking: {account: 2000, amount: 40, date: '2026-04-01', description: 'Recurring fee'}},
+                {id: 52, fingerprint: 'one-off', booking: {account: 2000, amount: 75, date: '2026-06-01', description: 'One-off fee with a longer description that wraps on a narrow screen'}},
+                {id: 53, alreadyExists: true, booking: {account: 2000, amount: 10, date: '2026-07-01', description: 'Existing fee'}}
+            ];
+            window.copyCalls = [];
+            Domus.Api.previewPreviousYearBookings = async (id, year) => {
+                window.copyPreview = [Number(id), year];
+                return candidates;
+            };
+            Domus.Api.copyPreviousYearBookings = async (id, year, selection) => {
+                window.copyCalls.push([Number(id), year, selection]);
+                if (window.copyCalls.length === 1) throw new Error('Copy failed');
+                Domus.Api.getBookings = async () => [{...candidates[0].booking, id: 101, unitId: 1}];
+                return {count: 1};
+            };
+        });
+        await page.getByRole('navigation', {name: 'Unit sections'}).getByRole('link', {name: 'Finances'}).click();
+        const selectYear = year => page.locator(`#domus-unit-kpi-detail tr[data-stat-year="${year}"] [data-stat-year-open]`).press('Enter');
+        await selectYear(2025);
+        assert.equal(await page.getByRole('button', {name: 'Copy bookings from 2024'}).count(), 0);
+        await selectYear(2026);
+        const copyLabel = 'Copy bookings from 2025';
+        const emptyState = page.locator('#domus-unit-bookings-body .domus-empty-state');
+        await emptyState.getByRole('button', {name: copyLabel}).press('Enter');
+        assert.equal(await emptyState.innerText(), copyLabel);
+        const dialog = page.getByRole('dialog', {name: 'Copy bookings to 2026'});
+        const recurring = dialog.getByRole('checkbox', {name: /Recurring fee/});
+        const copy = dialog.getByRole('button', {name: 'Copy selected bookings'});
+        await recurring.waitFor();
+        const choices = dialog.locator('[data-copy-choices]');
+        assert.deepEqual(await choices.locator('strong').allTextContents(), ['Maintenance', 'Maintenance', 'Maintenance']);
+        assert.doesNotMatch(await choices.innerText(), /2000|202[56]/);
+        assert.equal(await choices.evaluate(list => list.scrollWidth <= list.clientWidth), true);
+        assert.equal(await copy.isDisabled(), true);
+        assert.equal(await dialog.getByRole('checkbox', {name: /Existing fee.*Matching booking already exists/}).isDisabled(), true);
+        await recurring.focus();
+        await recurring.press('Space');
+        assert.equal(await dialog.getByRole('checkbox', {name: /One-off fee/}).isChecked(), false);
+        await copy.click();
+        await dialog.getByRole('alert').getByText('Copy failed').waitFor();
+        assert.equal(await recurring.isChecked(), true);
+        await copy.click();
+        await dialog.waitFor({state: 'detached'});
+        await page.getByRole('button', {name: /^Edit Booking #101:/}).waitFor();
+        assert.deepEqual(await page.evaluate(() => window.copyPreview), [1, 2026]);
+        assert.deepEqual(await page.evaluate(() => window.copyCalls), [
+            [1, 2026, {51: 'recurring'}], [1, 2026, {51: 'recurring'}]
+        ]);
+        assert.equal(await page.locator('.domus-stat-year-selected').getAttribute('data-stat-year'), '2026');
+        assert.equal(await page.locator('#domus-unit-bookings-panel').getByRole('button', {name: copyLabel}).count(), 0);
+        const moreActions = page.getByRole('button', {name: 'More actions', exact: true});
+        await moreActions.press('Enter');
+        await page.locator('#domus-unit-action-menu').getByRole('button', {name: copyLabel}).press('Enter');
+        await dialog.getByRole('button', {name: 'Cancel', exact: true}).click();
+        assert.equal(await moreActions.getAttribute('aria-expanded'), 'false');
+        assert.equal(await moreActions.evaluate(button => document.activeElement === button), true);
+        await selectYear(2025);
+        assert.equal(await page.locator('#domus-unit-action-menu').getByText(copyLabel, {exact: true}).count(), 0);
+    }, 'landlord', {width: 390, height: 844});
 
     await test('unit financial year survives booking save, failed refresh and Back', async page => {
         await page.getByRole('navigation', {name: 'Unit sections'}).getByRole('link', {name: 'Finances'}).click();
@@ -858,27 +922,48 @@ async function main() {
         assert.equal(await page.evaluate(() => window.moveCalls.some(call => call.path.endsWith('/cancel'))), true);
     }, 'landlord', {width: 390, height: 844});
 
-    await test('selected Team offers unit import', async page => {
-        let imported;
-        await page.route('**/units/import', async route => {
-            imported = {headers: route.request().headers(), body: route.request().postDataJSON()};
-            await route.fulfill({contentType: 'application/json', body: JSON.stringify({unitId: 1, warnings: []})});
+    await test('selected Team downloads unit export in its own scope', async page => {
+        let exportHeaders;
+        await page.route('**/units/1/export', async route => {
+            exportHeaders = route.request().headers();
+            await route.fulfill({contentType: 'application/json', body: JSON.stringify({teamId: 'team-a', unit: {id: 1, label: 'Shared unit'}})});
         });
         await page.evaluate(() => {
-            Domus.state.managementContext = {activeTeamId: 'team-a', teamRole: 'admin', permissions: {managePortfolio: true}};
-            Domus.Api.getUnitsStatisticsOverview = async () => ({rows: []});
-            Domus.Units.renderList();
+            Domus.state.managementContext = {activeTeamId: 'team-a', teamRole: 'member', permissions: {managePortfolio: false}};
+            return Domus.Units.renderDetail(1);
         });
-        await page.locator('#domus-unit-import').click();
-        await page.locator('#domus-unit-import-file').setInputFiles({
-            name: 'unit.json', mimeType: 'application/json',
-            buffer: Buffer.from(JSON.stringify({unit: {label: 'Imported unit'}}))
-        });
-        await page.locator('#domus-unit-import-submit').click();
-        await page.locator('#domus-unit-import-form').waitFor({state: 'detached'});
-        assert.equal(imported.headers['x-domus-team'], 'team-a');
-        assert.equal(imported.body.payload.unit.label, 'Imported unit');
+        await page.getByRole('button', {name: 'More actions', exact: true}).click();
+        const downloading = page.waitForEvent('download');
+        await page.locator('#domus-unit-export').click();
+        const download = await downloading;
+        assert.match(download.suggestedFilename(), /^domus-unit-shared-unit-.*\.json$/);
+        assert.equal(exportHeaders['x-domus-team'], 'team-a');
     });
+
+    for (const [sourceTeam, targetTeam] of [[null, null], [null, 'team-a'], ['team-b', null], ['team-b', 'team-a'], ['team-a', 'team-a']]) {
+        await test(`unit import from ${sourceTeam || 'Personal'} to ${targetTeam || 'Personal'}`, async page => {
+            let imported;
+            await page.route('**/units/import', async route => {
+                imported = {headers: route.request().headers(), body: route.request().postDataJSON()};
+                await route.fulfill({contentType: 'application/json', body: JSON.stringify({unitId: 1, warnings: []})});
+            });
+            await page.evaluate(teamId => {
+                Domus.state.managementContext = {activeTeamId: teamId, teamRole: 'admin', permissions: {managePortfolio: true}};
+                Domus.Api.getUnitsStatisticsOverview = async () => ({rows: []});
+                Domus.Units.renderList();
+            }, targetTeam);
+            await page.locator('#domus-unit-import').click();
+            await page.locator('#domus-unit-import-file').setInputFiles({
+                name: 'unit.json', mimeType: 'application/json',
+                buffer: Buffer.from(JSON.stringify({teamId: sourceTeam, unit: {label: 'Imported unit'}}))
+            });
+            await page.locator('#domus-unit-import-submit').click();
+            await page.locator('#domus-unit-import-form').waitFor({state: 'detached'});
+            assert.equal(imported.headers['x-domus-team'], targetTeam || 'Personal');
+            assert.equal(imported.body.payload.teamId, sourceTeam);
+            assert.equal(imported.body.payload.unit.label, 'Imported unit');
+        });
+    }
 
     await browser.close();
     if (failures) process.exitCode = 1;

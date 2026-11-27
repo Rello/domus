@@ -420,7 +420,14 @@
             return buildSettingsSection({
                 id: 'domus-team-settings-panel',
                 title: t('domus', 'Nextcloud Integration Check'),
-                body: '<ul class="domus-required-apps">' + rows + '</ul>' +
+                body: '<p>' + Domus.Utils.escapeHtml(Domus.Role.getAvailableRoles().includes('buildingMgmt')
+                    ? t('domus', 'Building Mgmt is available through your membership in the domus_property_management group.')
+                    : t('domus', 'To enable Building Mgmt, ask a Nextcloud administrator to add your account to the domus_property_management group.')) + '</p>' +
+                    '<p>' + Domus.Utils.escapeHtml(t('domus', 'Building Mgmt eligibility is separate from Team permissions. Team administrators manage properties and owner assignments; members can view them.')) + '</p>' +
+                    '<p>' + Domus.Utils.escapeHtml(Domus.Access.can('managePortfolio')
+                        ? t('domus', 'You can manage properties in the selected scope.')
+                        : t('domus', 'You have read-only access to property structure in the selected scope.')) + '</p>' +
+                    '<ul class="domus-required-apps">' + rows + '</ul>' +
                     buildAiControl(aiStatus) +
                     '<div class="domus-form"><div class="domus-form-actions"><button type="button" class="secondary" id="domus-renter-preview-button">' +
                     Domus.Utils.escapeHtml(t('domus', 'Renter preview')) + '</button></div></div>'

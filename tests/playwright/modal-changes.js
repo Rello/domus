@@ -1325,6 +1325,17 @@ async function main() {
             assert.equal(await group.locator('label').first().evaluate(label => getComputedStyle(label).flexDirection), 'row');
             const box = await group.boundingBox();
             assert.ok(box.height >= 132 && box.x >= 0 && box.x + box.width <= width);
+            const search = page.getByRole('searchbox', { name: 'Search contacts' });
+            await search.fill('  hArD ');
+            assert.equal(await group.getByRole('checkbox').count(), 1);
+            await group.getByRole('checkbox', { name: 'Gerhard', exact: true }).waitFor();
+            await search.press('Enter');
+            assert.equal(await page.evaluate(() => window.savedTenancy), null);
+            await search.fill('no matching name');
+            await group.getByText('No matching contacts.', { exact: true }).waitFor();
+            await search.clear();
+            assert.equal(await group.getByRole('checkbox', { name: 'Thomas', exact: true }).isChecked(), true);
+            assert.equal(await group.getByRole('checkbox', { name: 'Bhupinder', exact: true }).isChecked(), true);
             await group.getByRole('checkbox', { name: 'Thomas', exact: true }).focus();
             await page.keyboard.press('Space');
             await group.getByRole('checkbox', { name: 'Bhupinder', exact: true }).uncheck();
@@ -1334,9 +1345,93 @@ async function main() {
             await group.getByRole('checkbox', { name: 'Thomas', exact: true }).check();
             await group.getByRole('checkbox', { name: 'Bhupinder', exact: true }).check();
             await page.screenshot({ path: `/tmp/tenancy-partners-${width}.png` });
+            await search.fill('Gerhard');
             await page.getByRole('button', { name: 'Save', exact: true }).click();
             await waitClosed(page);
             assert.deepEqual(await page.evaluate(() => savedTenancy.partnerIds), ['8', '9']);
+        }, { width, height: 900 });
+    }
+
+    for (const [scenario, width] of [['single', 1280], ['two new', 390], ['existing first', 1280]]) {
+        await test(`guided tenancy saves selected contacts (${scenario}, ${width}px)`, async page => {
+            await page.evaluate(() => {
+                const partners = [
+                    { id: 1, name: 'Existing tenant', partnerType: 'tenant' },
+                    { id: 2, name: 'Other tenant', partnerType: 'tenant' }
+                ];
+                window.createdContacts = [];
+                window.savedTenancy = null;
+                window.failContactSave = false;
+                Domus.Api.getUnits = async () => [{ id: 1, label: 'Test unit', street: 'Test Street 7' }];
+                Domus.Api.getPartners = async () => partners.slice();
+                Domus.Api.createPartner = async data => {
+                    if (window.failContactSave) throw new Error('Contact save failed.');
+                    const partner = { ...data, id: partners.length + 1 };
+                    partners.push(partner);
+                    window.createdContacts.push(data);
+                    return partner;
+                };
+                Domus.Api.createTenancy = async data => { window.savedTenancy = data; return { id: 1 }; };
+                Domus.Tenancies.openCreateModal({ unitId: 1, startDate: '2026-11-18', baseRent: '900' }, () => {});
+            });
+            const partnerForm = page.locator('#domus-guided-partner-form');
+            const addSecond = partnerForm.getByRole('checkbox', { name: 'Add second tenant' });
+            await addSecond.waitFor();
+            assert.equal(await addSecond.isChecked(), false);
+            assert.equal(await addSecond.isEnabled(), true);
+            const street = partnerForm.locator('[name="street"]');
+            const name = partnerForm.locator('[name="name"]');
+            const existing = partnerForm.locator('[name="existingPartnerId"]');
+            const next = page.getByRole('button', { name: 'Next', exact: true });
+            assert.equal(await street.inputValue(), 'Test Street 7');
+
+            if (scenario === 'existing first') {
+                await existing.selectOption('1');
+            } else {
+                await name.fill('First new tenant');
+            }
+            if (scenario !== 'single') {
+                const label = partnerForm.locator('label[for="domus-add-second-tenant"]');
+                const bounds = await label.boundingBox();
+                assert.ok(bounds.x >= 0 && bounds.x + bounds.width <= width);
+                await label.click();
+                assert.equal(await addSecond.isChecked(), true);
+            }
+            await next.click();
+
+            if (scenario !== 'single') {
+                await page.getByRole('dialog', { name: 'Create second tenant', exact: true }).waitFor();
+                assert.equal(await addSecond.count(), 0);
+                assert.equal(await street.inputValue(), 'Test Street 7');
+                assert.equal(await name.inputValue(), '');
+                if (scenario === 'existing first') {
+                    assert.equal(await existing.locator('option[value="1"]').count(), 0);
+                    await existing.selectOption('2');
+                } else {
+                    await name.fill('Second new tenant');
+                    await page.evaluate(() => { window.failContactSave = true; });
+                    await next.click();
+                    await page.getByText('Contact save failed.', { exact: true }).waitFor();
+                    assert.equal(await name.inputValue(), 'Second new tenant');
+                    await page.evaluate(() => { window.failContactSave = false; });
+                }
+                await next.click();
+            }
+            const tenancyForm = page.locator('#domus-tenancy-form');
+            await tenancyForm.waitFor();
+            const expectedIds = { single: ['3'], 'two new': ['3', '4'], 'existing first': ['1', '2'] }[scenario];
+            const expectedNames = {
+                single: ['First new tenant'],
+                'two new': ['First new tenant', 'Second new tenant'],
+                'existing first': []
+            }[scenario];
+            assert.equal(await page.locator('.domus-guided-step').count(), expectedIds.length + 1);
+            await page.getByRole('button', { name: 'Save', exact: true }).click();
+            await waitClosed(page);
+            assert.deepEqual(await page.evaluate(() => window.savedTenancy.partnerIds), expectedIds);
+            const createdContacts = await page.evaluate(() => window.createdContacts);
+            assert.deepEqual(createdContacts.map(contact => contact.name), expectedNames);
+            assert.ok(createdContacts.every(contact => contact.partnerType === 'tenant' && !('addSecondTenant' in contact)));
         }, { width, height: 900 });
     }
 
@@ -1351,10 +1446,13 @@ async function main() {
                 await page.locator(`form[id^="domus-${kind}-"]`).waitFor();
             }
             await open();
+            if (kind === 'tenancy') {
+                await page.getByRole('searchbox', { name: 'Search contacts' }).fill('Test');
+            }
             await page.keyboard.press('Escape');
             await waitClosed(page);
             await open();
-            const input = page.locator('form input:not([type="hidden"]):not([type="checkbox"]):not([disabled]), form textarea:not([disabled])').first();
+            const input = page.locator('form input:not([type="hidden"]):not([type="checkbox"]):not([type="search"]):not([disabled]), form textarea:not([disabled])').first();
             const type = await input.getAttribute('type');
             await input.fill(type === 'date' ? '2027-01-15' : type === 'number' ? '25' : 'Changed value');
             await page.getByRole('button', { name: 'Cancel', exact: true }).click();

@@ -11,6 +11,7 @@ use JsonSerializable;
 use OCP\AppFramework\Db\Entity;
 
 class Tenancy extends Entity implements JsonSerializable {
+    protected $assignmentType;
     protected $teamId;
     protected $userId;
     protected $unitId;
@@ -41,8 +42,18 @@ class Tenancy extends Entity implements JsonSerializable {
         $this->addType('updatedAt', 'int');
     }
 
+    public function getAssignmentType(): string {
+        // Older development schemas could store NULL for rental assignments.
+        return $this->assignmentType ?? 'tenancy';
+    }
+
+    public function isRental(): bool {
+        return $this->getAssignmentType() === 'tenancy';
+    }
+
     public function jsonSerialize(): array {
         return [
+            'assignmentType' => $this->getAssignmentType(),
             'id' => $this->id,
             'userId' => $this->userId,
             'unitId' => $this->unitId,

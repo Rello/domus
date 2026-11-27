@@ -38,9 +38,9 @@ class TeamPermissionTest extends TestCase {
     public function testEveryManagementMutationHasAnExplicitPolicy(): void {
         $routes = require __DIR__ . '/../../appinfo/routes.php';
         $allowed = [
-            'Partner#create', 'Partner#update', 'Booking#create', 'Booking#update',
+            'Partner#create', 'Partner#update', 'Booking#create', 'Booking#update', 'Booking#copyPreviousYear',
             'BookingAssignmentPreview#create', 'BookingAssignmentPreview#discard',
-            'Document#link', 'Document#upload', 'Document#attach',
+            'Document#link', 'Document#upload', 'Document#attach', 'AllocationReport#documents',
             'Task#createForEntity', 'Task#update', 'Task#close', 'Task#reopen', 'Task#remind',
             'WorkflowRun#createForEntity', 'WorkflowRun#closeStep', 'WorkflowRun#closeEarly', 'WorkflowRun#reopenStep', 'WorkflowRun#remindStep',
             'ActionLog#createForEntity', 'ActionLog#update', 'RenterPortal#decide',

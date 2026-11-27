@@ -22,6 +22,37 @@ abstract class TeamScopedMapper extends QBMapper {
         parent::__construct($db, $tableName, $entityClass);
     }
 
+    /** Common write order: properties, their units, then bookings. Parent UPDATE also serializes SQLite. */
+    public function withFinancialLocks(array $propertyIds, array $unitIds, string $userId, callable $operation): mixed {
+        $propertyIds = array_values(array_unique(array_filter(array_map('intval', $propertyIds))));
+        $unitIds = array_values(array_unique(array_filter(array_map('intval', $unitIds))));
+        sort($propertyIds); sort($unitIds);
+        $this->db->beginTransaction();
+        try {
+            foreach ($propertyIds as $id) $this->lockParent('domus_properties', $id, $userId);
+            if ($propertyIds !== []) {
+                $qb = $this->db->getQueryBuilder();
+                $result = $qb->select('id')->from('domus_units')
+                    ->where($qb->expr()->in('property_id', $qb->createNamedParameter($propertyIds, $qb::PARAM_INT_ARRAY)))
+                    ->andWhere($this->ownerExpression($qb, $userId))->executeQuery();
+                foreach ($result->fetchAll() as $row) $unitIds[] = (int)$row['id'];
+                $result->closeCursor();
+            }
+            $unitIds = array_values(array_unique($unitIds)); sort($unitIds);
+            foreach ($unitIds as $id) $this->lockParent('domus_units', $id, $userId);
+            $result = $operation();
+            $this->db->commit();
+            return $result;
+        } catch (\Throwable $e) { $this->db->rollBack(); throw $e; }
+    }
+
+    private function lockParent(string $table, int $id, string $userId): void {
+        $qb = $this->db->getQueryBuilder();
+        $qb->update($table)->set('id', $qb->createNamedParameter($id, $qb::PARAM_INT))
+            ->where($qb->expr()->eq('id', $qb->createNamedParameter($id, $qb::PARAM_INT)))
+            ->andWhere($this->ownerExpression($qb, $userId))->executeStatement();
+    }
+
     protected function ownerExpression($qb, string $userId): mixed {
         if ($this->access === null) {
             return $qb->expr()->eq('user_id', $qb->createNamedParameter($userId));

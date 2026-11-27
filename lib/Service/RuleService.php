@@ -96,7 +96,7 @@ class RuleService {
         }
         $result = [];
         $today = new \DateTimeImmutable('today');
-        $tenancies = $this->tenancies->findByUser($userId);
+        $tenancies = array_values(array_filter($this->tenancies->findByUser($userId), fn($row) => $row->isRental()));
         $references = $this->rules->references(array_map(fn($row) => (int)$row->getId(), $tenancies));
         $partnerIds = [];
         foreach ($this->relations->findForTenancies(array_map(fn($row) => (int)$row->getId(), $tenancies), $userId) as $relation) {
@@ -208,7 +208,7 @@ class RuleService {
 
     public function setReference(int $tenancyId, string $date, string $userId): void {
         $tenancy = $this->tenancies->findForUser($tenancyId, $userId);
-        if (!$tenancy || !$this->units->findForUser((int)$tenancy->getUnitId(), $userId)) {
+        if (!$tenancy || !$tenancy->isRental() || !$this->units->findForUser((int)$tenancy->getUnitId(), $userId)) {
             throw new ResourceNotFoundException($this->l10n->t('Tenancy not found.'));
         }
         if (!InputValidation::date($date) || $date > date('Y-m-d')) {

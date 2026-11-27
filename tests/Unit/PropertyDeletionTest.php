@@ -39,6 +39,11 @@ class PropertyDeletionTest extends TestCase {
                 return $booking;
             });
         }
+        foreach ($deps as $dependency) {
+            if ($dependency instanceof \OCA\Domus\Db\TeamScopedMapper && $dependency instanceof \PHPUnit\Framework\MockObject\MockObject) {
+                $dependency->method('withFinancialLocks')->willReturnCallback(static fn($properties, $units, $user, $operation) => $operation());
+            }
+        }
         return new PropertyService(...array_values($deps));
     }
 

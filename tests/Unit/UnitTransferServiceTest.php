@@ -18,6 +18,41 @@ class UnitTransferServiceTest extends TestCase {
     private array $dependencies;
     private array $entries;
 
+    public function testAllocationImportRejectedBeforeFolderOrDatabaseWrites(): void {
+        foreach (['allocationSnapshot' => '{}', 'allocationReversal' => '{}', 'sourcePropertyBookingId' => 7] as $field => $value) {
+            $service = $this->service();
+            $this->dependencies['unitMapper']->expects(self::never())->method('insert');
+            $this->dependencies['bookingMapper']->expects(self::never())->method('withFinancialLocks');
+            $this->dependencies['connection']->expects(self::never())->method('beginTransaction');
+            try {
+                $service->importUnitDataset(['unit' => ['label' => 'Imported'], 'bookings' => [[$field => $value]]], 'target', 'landlord');
+                self::fail('Unsupported history was accepted');
+            } catch (\InvalidArgumentException $error) {
+                self::assertSame('Allocation history cannot be imported as independent unit bookings.', $error->getMessage());
+            }
+        }
+    }
+
+    public function testPropertyImportReadsAndWritesOnlyInsideAllocationParentLock(): void {
+        $service = $this->service(mapped: true);
+        $locked = false;
+        $this->dependencies['bookingMapper']->expects(self::once())->method('withFinancialLocks')->with([10], [], 'target', self::isType('callable'))
+            ->willReturnCallback(function ($properties, $units, $user, $operation) use (&$locked) {
+                $locked = true;
+                try { return $operation(); } finally { $locked = false; }
+            });
+        $property = new \OCA\Domus\Db\Property(); $property->setId(10);
+        $this->dependencies['propertyMapper']->method('findForUser')->willReturnCallback(function () use (&$locked, $property) {
+            self::assertTrue($locked, 'Target property must be checked after allocation lock acquisition'); return $property;
+        });
+        $this->dependencies['unitMapper']->expects(self::once())->method('insert')->with(self::callback(function ($unit) use (&$locked) {
+            self::assertTrue($locked, 'Import cannot add an allocation unit while another finalization owns the property lock');
+            return $unit->getPropertyId() === 10;
+        }));
+        $result = $service->importUnitDataset(['unit' => ['label' => 'Imported unit']], 'target', 'buildingMgmt', 10);
+        self::assertSame(105, $result['unitId']); self::assertFalse($locked);
+    }
+
     public function testUnitMasterDataRoundTrip(): void {
         $service = $this->service();
         $unit = new Unit();
@@ -125,9 +160,22 @@ class UnitTransferServiceTest extends TestCase {
         $service->importUnitDataset(['unit' => ['label' => 'Unit']], 'target', 'landlord');
     }
 
-    public function testSelectedTeamCannotUsePersonalUnitTransfer(): void {
+    public function testSelectedTeamCanExportWithProvenanceAndAuditScope(): void {
         $service = $this->service(mapped: true);
-        $this->expectException(\DomainException::class);
+        $unit = new Unit(); $unit->setId(5); $unit->setTeamId('team-a'); $unit->setLabel('Shared unit');
+        $this->dependencies['unitMapper']->expects(self::once())->method('findForUser')->with(5, 'source')->willReturn($unit);
+        $this->dependencies['audit']->expects(self::once())->method('record')->with('unit.exported', 5, 'source', 'team-a');
+        $payload = $service->exportUnitDataset(5, 'source');
+        self::assertSame('team-a', $payload['teamId']);
+        self::assertSame('Shared unit', $payload['unit']['label']);
+    }
+
+    public function testTeamExportRejectsUnitOutsideSelectedScope(): void {
+        $service = $this->service(mapped: true);
+        $this->dependencies['unitMapper']->expects(self::once())->method('findForUser')->with(5, 'source')->willReturn(null);
+        $this->dependencies['bookingMapper']->expects(self::never())->method('findByUser');
+        $this->dependencies['audit']->expects(self::never())->method('record');
+        $this->expectException(\OCA\Domus\Exception\ResourceNotFoundException::class);
         $service->exportUnitDataset(5, 'source');
     }
 
@@ -149,22 +197,58 @@ class UnitTransferServiceTest extends TestCase {
         self::assertSame(105, $result['unitId']);
     }
 
-    public function testPersonalImportRejectsTeamMarkersBeforeStartingTransaction(): void {
-        foreach ([
-            ['unit' => ['label' => 'Unit', 'teamId' => 'a']],
-            ['unit' => ['label' => 'Unit'], 'partners' => [['team_id' => 'b']]],
-            ['unit' => ['label' => 'Unit'], 'workflowRuns' => [['steps' => [['teamId' => 'b']]]]],
-            ['unit' => ['label' => 'Unit'], 'taskTemplates' => [['scopeKey' => 'team:b']]],
-        ] as $payload) {
-            $service = $this->service();
-            $this->dependencies['connection']->expects($this->never())->method('beginTransaction');
-            try {
-                $service->importUnitDataset($payload, 'target', 'landlord');
-                $this->fail('Foreign Team records must not be imported.');
-            } catch (\InvalidArgumentException $e) {
-                $this->assertStringContainsString('Team', $e->getMessage());
-            }
+    /** @dataProvider importPortfolios */
+    public function testImportUsesDestinationAndRemapsSourceReferences(?string $sourceTeam, bool $targetTeam): void {
+        $service = $this->service(mapped: $targetTeam);
+        $source = ['teamId' => $sourceTeam, 'team_id' => $sourceTeam, 'userId' => 'old-owner', 'scopeKey' => 'team:foreign'];
+        $payload = $source + [
+            'unit' => $source + ['id' => 5, 'label' => 'Imported', 'propertyId' => 999, 'documentFolderId' => 888, 'imageFileId' => 777],
+            'partners' => [$source + ['id' => 7, 'name' => 'Tenant', 'partnerType' => 'tenant', 'ncUserId' => 'old-renter']],
+            'tenancies' => [$source + ['id' => 9, 'unitId' => 5, 'startDate' => '2026-01-01', 'baseRent' => '750.00']],
+            'partnerRelations' => [$source + ['type' => 'tenancy', 'relationId' => 9, 'partnerId' => 7]],
+            'bookings' => [$source + ['id' => 11, 'unitId' => 5, 'propertyId' => 999, 'account' => 1000, 'date' => '2026-01-01', 'amount' => '750.00']],
+            'taskTemplates' => [$source + ['id' => 13, 'key' => 'imported', 'name' => 'Imported process']],
+        ];
+        // Mappers receive fresh entities without any imported owner scope. Their
+        // destination stamping is separately exercised by TeamScopedMapperTest.
+        foreach (['unitMapper', 'partnerMapper', 'tenancyMapper', 'bookingMapper', 'partnerRelMapper', 'taskTemplateMapper'] as $name) {
+            $this->dependencies[$name]->expects(self::once())->method('insert')->with(self::callback(function ($entity) use ($name) {
+                self::assertNull($entity->getTeamId());
+                if ($name === 'taskTemplateMapper') {
+                    self::assertNull($entity->getScopeKey());
+                } else {
+                    self::assertSame('target', $entity->getUserId());
+                }
+                if ($name === 'unitMapper') {
+                    self::assertNull($entity->getPropertyId());
+                    self::assertNull($entity->getDocumentFolderId());
+                    self::assertNull($entity->getImageFileId());
+                } elseif ($name === 'partnerMapper') {
+                    self::assertNull($entity->getNcUserId());
+                } elseif ($name === 'tenancyMapper' || $name === 'bookingMapper') {
+                    self::assertSame(105, $entity->getUnitId());
+                } elseif ($name === 'partnerRelMapper') {
+                    self::assertSame(109, $entity->getRelationId());
+                    self::assertSame(107, $entity->getPartnerId());
+                }
+                return true;
+            }));
         }
+        $this->dependencies['audit']->expects(self::once())->method('record')
+            ->with('unit.imported', 105, 'target', $targetTeam ? 'team-a' : null);
+        $result = $service->importUnitDataset($payload, 'target', 'landlord');
+        self::assertSame(105, $result['unitId']);
+        self::assertSame([], $result['warnings']);
+    }
+
+    public static function importPortfolios(): array {
+        return [
+            'Personal to Personal' => [null, false],
+            'Personal to Team' => [null, true],
+            'Team to Personal' => ['team-b', false],
+            'Team to another Team' => ['team-b', true],
+            'Team to same Team' => ['team-a', true],
+        ];
     }
 
     public function testPartnerImportDoesNotRestoreAccountAccess(): void {

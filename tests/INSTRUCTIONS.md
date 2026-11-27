@@ -356,3 +356,112 @@ There is no historical backfill or scheduled background trigger.
 
 Run `./tests/run-unit.sh --filter 'TenantChange|TenancyService|DefaultCatalogue|ConsolidatedMigration|UnitTransfer'`
 and `PLAYWRIGHT_TEST=process-detail ./tests/run-playwright.sh`. These are fixture checks, not a live tenancy change.
+
+## Typed unit assignments
+
+`Version1004Date20261115000000` adds the non-null `assignment_type` with
+`tenancy` as its default, without changing tenancy IDs or existing `tenancy`
+contact/document relation keys. Existing records remain rental tenancies, with
+financial amounts and relationships preserved. There is no historical owner
+classification, contact scanning, review flag or rental-field clearing workflow.
+
+Run `./tests/run-unit.sh --filter 'OwnerAssignment|AssignmentMigration|TenancyService|TenantChange|RenterAccess|RenterPortal|UnitTransfer|DomusMigrationRoundTrip|Dashboard|FinancialHistory'`.
+The existing `tests/verify-migration-schema.php` command tests the schema,
+legacy rental preservation, fresh installs and retries in isolated SQLite using
+Nextcloud's DBAL classes. It does not upgrade live portfolios.
+
+Assignment responses expose `assignmentType` (`tenancy` or `ownership`).
+Creation derives the type from the authorized view, and ordinary edits cannot
+change it. Structural Team-admin permissions apply; updates validate contact type
+and same-Team contacts. Unit responses expose `ownerAssignments` (all periods)
+separately from rental-only tenancy enrichment. Legacy unit and user migration
+archives without a type default to `tenancy`; explicitly typed imports validate
+their type and related data. Existing rental financial amounts are retained
+regardless of the selected view. Financial history cleanup, renter access, rent
+reminders and rent-increase reports exclude owner assignments.
+
+## Property allocation lifecycle
+
+Run `./tests/run-unit.sh --filter 'Allocation|FinancialDomain|BookingService|BookingYear|TeamPermission|PropertyDeletion|FinancialHistory|UnitTransfer'` for allocation snapshots, stale previews, idempotent finalize/reverse requests, reversal provenance, rollback, Team capability gates, effective-date ambiguity and integer-cent reconciliation. The common financial lock orders properties before units; year transitions and allocation-input changes use the same parents. Fixture tests do not prove concurrent behavior across database backends.
+
+The read-only `GET api/bookings/{id}/distribution/preview` returns `{bookingId, status, previewToken, snapshot, reversal}`. `POST .../finalize` requires `previewToken` and a stable `requestId` (16–100 ASCII letters/digits/hyphens/underscores). `POST .../reverse` requires a stable `requestId` and a non-empty `reason` of at most 2000 characters. Request identities are per source booking and operation. Keep the same request ID when retrying a lost response. Changed inputs require a new preview. Both write operations require Building Mgmt eligibility and their explicit administrator capability; preview remains read-only.
+
+Snapshot schema version 1 includes source booking fields, account label, period, key config/validity, unit inputs, dated values, per-unit shares and source/allocated/unrepresented totals. Finalization adds actor, timestamp, scope, preview token, request ID and posting identities. Reversal preserves the snapshot and records separate actor/reason/time and original/reversal posting IDs. A reversed source remains locked; corrections use a new draft. No owner contact splits are calculated. Partial-property remainders remain unallocated, and dates crossing a key/value change must be split explicitly. Legacy distributions without snapshots cannot be finalized or reversed through these endpoints.
+
+Finalization and reversal require open property and affected-unit years. Generated postings and finalized sources cannot be edited/deleted through ordinary booking, unit/property deletion or financial-history cleanup. Unit-only imports reject allocation-linked bookings instead of stripping their provenance. Property/global account totals count source expenses once; unit totals use the generated postings. Validate live routes at the user-facing hostname and concurrent finalization/year closure only with a disposable portfolio; do not use existing business data.
+
+## Allocation reports
+
+Run `./tests/run-unit.sh --filter 'AllocationReport|FinancialHistory|UnitTransfer|DomusMigrationRoundTrip|TeamPermission'`
+and `PLAYWRIGHT_TEST=allocation-reports ./tests/run-playwright.sh`. Reports provide
+an on-demand property overview or unit detail with dated owner contact groups.
+Costs belong to units and are not split among individual owners. Finalized
+allocation amounts come from booking snapshots; reversals retain their provenance.
+Owner contacts reflect the current dated assignments when generating a new report.
+Reports with draft allocations or unavailable historical allocation details are
+marked provisional and disclose the reason; they can still be downloaded or saved.
+
+The routes are `GET api/allocation-reports`, `GET api/allocation-reports/export`
+and `POST api/allocation-reports/documents`. Supply property/year and optional unit
+filters; exports and saved copies also use the selected format and preview token
+so changed inputs require a new preview. Markdown and CSV are supported.
+Team members and administrators can view and download reports when eligible for
+Building Mgmt. Saving a document copy requires `addDocuments`, the same capability
+used for ordinary document additions, and the usual file permissions.
+
+Reports have no issuance, correction/version workflow or separate history table.
+Saving creates a new file copy through existing document infrastructure on each
+explicit request; after an uncertain response, check Documents before retrying.
+Existing allocation snapshots and reversals on bookings remain protected by the
+allocation lifecycle rules above. Report generation adds no separate retention
+restrictions to deletion, moves, imports or account cleanup.
+
+Browser fixtures cover desktop/phone layout, decimal shares, owner contact groups,
+downloads, saved-copy errors, permissions and stale responses. These fixtures do
+not write live business records or prove file permissions for another Team member.
+
+## Coordinated management acceptance
+
+The full browser wrapper includes `management-setup`, `owner-assignments`,
+`mixed-allocation`, `allocation-lifecycle` and `allocation-reports`. These cover
+view eligibility versus Team permissions, assigned/unassigned units, owner
+assignments, allocation configuration,
+posting/reversal retries and on-demand report downloads/saved copies at desktop and phone widths.
+They use fixture APIs, not live Nextcloud business data.
+
+Run the isolated schema check under both frameworks:
+
+- `docker exec nc34-app-1 php /var/tmp/own_apps/domus/tests/verify-migration-schema.php`
+- `docker exec nc35-app-1 php /var/tmp/own_apps/domus/tests/verify-migration-schema.php`
+
+The public OCS unit endpoint uses an explicit field projection: internal assignment
+collections are not added to its response. Live HTTP routing, actual Team file
+permissions and concurrent application requests require separate disposable acceptance
+fixtures; in-memory migration checks do not establish those properties.
+
+### Disposable MariaDB migration and lock rehearsal
+
+`tests/verify-allocation-database.php` uses Nextcloud's real migration runner, DBAL
+and financial mapper against a new, empty MariaDB container. It refuses a nonempty
+database and fixes its target to `domus-final-acceptance-db` / `domus_acceptance`;
+no installation database settings are used for writes. It creates synthetic legacy
+schema/data, applies 1004, checks legacy rental preservation, migration recording
+and retries, and tests financial parent-lock contention
+and release using two real database connections. Historical data migrations are not
+replayed by this focused rehearsal.
+
+Create a temporary container on the same Docker network as the local app containers
+(`testnet` in this setup), with no published ports:
+
+```sh
+docker run -d --rm --name domus-final-acceptance-db --network testnet \
+  -e MARIADB_ALLOW_EMPTY_ROOT_PASSWORD=1 -e MARIADB_DATABASE=domus_acceptance mariadb:11.8
+# Wait for the disposable server to be ready, then run one framework:
+docker exec nc35-app-1 php /var/tmp/own_apps/domus/tests/verify-allocation-database.php
+docker stop domus-final-acceptance-db
+```
+
+Recreate the empty disposable container before running the equivalent command with
+`nc34-app-1`. This is database-level acceptance, not concurrent HTTP lifecycle
+acceptance or proof of real Team/file permissions. Do not run `occ upgrade` against
+existing business data as part of this rehearsal.

@@ -358,7 +358,7 @@
             Domus.Api.get('/partners/' + id)
                 .then(partner => {
                     if (!view.isCurrent()) return;
-                    const tenancies = partner.tenancies || [];
+                    const tenancies = Domus.Tenancies.filterForView(partner.tenancies || []);
                     const tenancyLabels = Domus.Role.getTenancyLabels();
                     const documentActionsEnabled = Domus.Role.hasCapability('manageDocuments');
                     const supportsTenancyRelations = ['owner', 'tenant'].includes(String(partner.partnerType || '').toLowerCase());

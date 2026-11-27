@@ -36,6 +36,17 @@ class BookingController extends Controller {
     }
 
     #[NoAdminRequired]
+    public function previewPreviousYear(int $unitId, int $year): DataResponse {
+        return new DataResponse($this->bookingService->previewPreviousYear($unitId, $year, $this->getUserId()));
+    }
+
+    #[NoAdminRequired]
+    public function copyPreviousYear(int $unitId, int $year, array $selection): DataResponse {
+        $count = $this->bookingService->copyPreviousYear($unitId, $year, $selection, $this->getUserId());
+        return new DataResponse(['count' => $count]);
+    }
+
+    #[NoAdminRequired]
     public function show(int $id): DataResponse {
         $booking = $this->bookingService->getBookingForUser($id, $this->getUserId());
         return new DataResponse(array_merge($booking->jsonSerialize(), ['yearClosed' => $this->bookingService->isBookingYearClosed($booking)]));

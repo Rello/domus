@@ -71,13 +71,13 @@ class DomusMigrator implements IMigrator, ISizeEstimationMigrator {
             'id', 'user_id', 'type', 'relation_id', 'partner_id', 'team_id',
         ],
         'domus_tenancies' => [
-            'id', 'user_id', 'unit_id', 'start_date', 'end_date', 'base_rent',
+            'id', 'user_id', 'unit_id', 'assignment_type', 'start_date', 'end_date', 'base_rent',
             'service_charge', 'deposit', 'conditions', 'created_at', 'updated_at', 'team_id',
         ],
         'domus_bookings' => [
             'id', 'user_id', 'account', 'date', 'delivery_date', 'amount',
             'year', 'property_id', 'unit_id', 'distribution_key_id', 'status', 'period_from',
-            'period_to', 'source_property_booking_id', 'description', 'created_at', 'updated_at', 'team_id',
+            'period_to', 'source_property_booking_id', 'allocation_snapshot', 'allocation_reversal', 'description', 'created_at', 'updated_at', 'team_id',
         ],
         'domus_doclinks' => [
             'id', 'user_id', 'entity_type', 'entity_id', 'file_id', 'file_name',
@@ -207,6 +207,7 @@ class DomusMigrator implements IMigrator, ISizeEstimationMigrator {
             }
             unset($template);
             PersonalArchiveValidation::assertPersonal($payload);
+            $this->assertPortableAccountingHistory($payload);
             $payload['documentFiles'] = $this->documentFiles->export($uid, $payload['documentLinks'], $exportDestination);
 
             $exportDestination->addFileContents(self::EXPORT_FILE, json_encode($payload, JSON_THROW_ON_ERROR));
@@ -233,6 +234,7 @@ class DomusMigrator implements IMigrator, ISizeEstimationMigrator {
 
         try {
             PersonalArchiveValidation::assertPersonal($payload);
+            $this->assertPortableAccountingHistory($payload);
             $this->validateImportRows($payload);
         } catch (\Throwable $e) {
             throw new UserMigrationException($this->l10n->t('Unable to import Domus data'), 0, $e);
@@ -267,7 +269,7 @@ class DomusMigrator implements IMigrator, ISizeEstimationMigrator {
             $maps['property'] = $this->importProperties($uid, $payload['properties'] ?? []);
             $maps['unit'] = $this->importUnits($uid, $payload['units'] ?? [], $maps);
             $maps['partner'] = $this->importPartners($uid, $payload['partners'] ?? []);
-            $maps['tenancy'] = $this->importTenancies($uid, $payload['tenancies'] ?? [], $maps);
+            $maps['tenancy'] = $this->importTenancies($uid, $payload['tenancies'] ?? [], $maps, $payload);
             $maps['distributionKey'] = $this->importDistributionKeys($uid, $payload['distributionKeys'] ?? [], $maps);
             $this->importDistributionKeyUnits($uid, $payload['distributionKeyUnits'] ?? [], $maps);
             $maps['booking'] = $this->importBookings($uid, $payload['bookings'] ?? [], $maps);
@@ -428,7 +430,7 @@ class DomusMigrator implements IMigrator, ISizeEstimationMigrator {
      * @return array<int,int>
      * @throws Exception
      */
-    private function importTenancies(string $uid, array $rows, array $maps): array {
+    private function importTenancies(string $uid, array $rows, array $maps, array $payload): array {
         $idMap = [];
         foreach ($rows as $row) {
             $unitId = $this->remapEntityId('unit', $row['unit_id'] ?? null, $maps);
@@ -437,6 +439,28 @@ class DomusMigrator implements IMigrator, ISizeEstimationMigrator {
             }
 
             $values = $this->valuesWithoutId('domus_tenancies', $row);
+            $values['assignment_type'] = $row['assignment_type'] ?? 'tenancy';
+            if (!in_array($values['assignment_type'], ['tenancy', 'ownership'], true)) throw new \InvalidArgumentException('Invalid assignment type.');
+            $types = []; $invalid = false;
+            $contacts = array_column($payload['partners'] ?? [], null, 'id');
+            foreach ($payload['partnerRelations'] ?? [] as $relation) {
+                if (($relation['type'] ?? '') !== 'tenancy' || (int)($relation['relation_id'] ?? 0) !== (int)$row['id']) continue;
+                $contact = $contacts[$relation['partner_id'] ?? 0] ?? null;
+                if (!$contact) { $invalid = true; continue; }
+                $types[] = $contact['partner_type'] ?? '';
+            }
+            $type = $values['assignment_type'];
+            if (isset($row['assignment_type']) && ($invalid || array_diff($types, [$type === 'ownership' ? 'owner' : 'tenant']) !== [] || ($type === 'ownership' && $types === []))) {
+                throw new \InvalidArgumentException($this->l10n->t('Partner type does not match the current role.'));
+            }
+            if ($type === 'ownership') {
+                foreach (['base_rent', 'service_charge', 'deposit'] as $field) {
+                    $amount = $row[$field] ?? null;
+                    if ($amount !== null && $amount !== '' && (!is_numeric($amount) || (float)$amount !== 0.0)) {
+                        throw new \InvalidArgumentException($this->l10n->t('Invalid tenancy amount.'));
+                    }
+                }
+            }
             $values['user_id'] = $uid;
             $values['unit_id'] = $unitId;
             $idMap[(int)$row['id']] = $this->insertAndReturnId('domus_tenancies', $values);
@@ -775,6 +799,22 @@ class DomusMigrator implements IMigrator, ISizeEstimationMigrator {
         }
 
         return $map;
+    }
+
+    /**
+     * Preflight before document/database writes in either direction.
+     * Never copy snapshot JSON until every embedded identifier has a versioned
+     * remapping contract and all referenced history is included in the archive.
+     */
+    private function assertPortableAccountingHistory(array $payload): void {
+        foreach (is_array($payload['bookings'] ?? null) ? $payload['bookings'] : [] as $booking) {
+            if (!is_array($booking)) continue; // Structural validation reports malformed rows.
+            foreach (['allocation_snapshot', 'allocation_reversal'] as $field) {
+                if (isset($booking[$field]) && $booking[$field] !== '') {
+                    throw new UserMigrationException($this->l10n->t('Domus user migration does not support allocation snapshots or reversals. No data was transferred.'));
+                }
+            }
+        }
     }
 
     private function validateImportRows(array $payload): void {

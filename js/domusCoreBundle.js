@@ -514,10 +514,23 @@
                 const params = appendFilters(new URLSearchParams(), { unitId: options.unitId });
                 return request('GET', buildUrl(`/properties/${propertyId}/distributions`, params));
             },
+            previewAllocation: id => request('GET', `/bookings/${id}/distribution/preview`),
+            finalizeAllocation: (id, data) => request('POST', `/bookings/${id}/distribution/finalize`, data),
+            reverseAllocation: (id, data) => request('POST', `/bookings/${id}/distribution/reverse`, data),
             getUnitDistributions: (unitId) => request('GET', `/units/${unitId}/distributions`),
             getDistributionReport: (propertyId, unitId, year) => {
                 const params = appendFilters(new URLSearchParams(), { propertyId, unitId, year });
                 return request('GET', buildUrl('/distribution-report', params));
+            },
+            getAllocationReport: filters => request('GET', buildUrl('/allocation-reports', appendFilters(new URLSearchParams(), filters))),
+            saveAllocationReport: data => request('POST', '/allocation-reports/documents', data),
+            downloadAllocationReport: async (filters, format) => {
+                const params = appendFilters(new URLSearchParams(), Object.assign({}, filters, {format}));
+                const response = await fetch(baseUrl + buildUrl('/allocation-reports/export', params), {
+                    headers: scopedHeaders({requesttoken: OC.requestToken, 'X-Domus-Role': Domus.Role?.getCurrentRole?.() || Domus.state.role})
+                });
+                if (!response.ok) return handleResponse(response);
+                return response.blob();
             },
             createDistribution: (propertyId, data) => request('POST', `/properties/${propertyId}/distributions`, data),
             updateDistribution: (propertyId, distributionId, data) => request('PUT', `/properties/${propertyId}/distributions/${distributionId}`, data),
@@ -557,6 +570,8 @@
                 return request('GET', buildUrl('/bookings', appendFilters(params, sanitizedFilters)));
             },
             createBooking: data => request('POST', '/bookings', data),
+            previewPreviousYearBookings: (unitId, year) => request('GET', `/units/${unitId}/booking-copy/${year}`),
+            copyPreviousYearBookings: (unitId, year, selection) => request('POST', `/units/${unitId}/booking-copy/${year}`, {selection}),
             updateBooking: (id, data) => request('PUT', `/bookings/${id}`, data),
             deleteBooking: id => request('DELETE', `/bookings/${id}`),
             getAccounts: () => request('GET', '/accounts'),
@@ -3253,7 +3268,7 @@
                     { view: 'bookings', label: t('domus', 'Bookings'), icon: 'domus-icon-booking' },
                     { view: 'analytics', label: t('domus', 'Analytics'), icon: 'domus-icon-analytics' }
                 ],
-                tenancyLabels: { singular: t('domus', 'Owner'), plural: t('domus', 'Owners'), action: t('domus', 'Add {entity}', { entity: t('domus', 'Owner') }) },
+                tenancyLabels: { singular: t('domus', 'Owner assignment'), plural: t('domus', 'Owner assignments'), action: t('domus', 'Add {entity}', { entity: t('domus', 'Owner assignment') }) },
                 capabilities: { manageTenancies: true, manageBookings: true, manageDocuments: true },
                 unitDetail: { showBookings: true, showTenancyActions: true }
             },
@@ -3310,13 +3325,13 @@
             }));
         }
 
-        function getTenancyLabels() {
+        function getTenancyLabels(record) {
             const defaults = {
                 singular: t('domus', 'Tenancy'),
                 plural: t('domus', 'Tenancies'),
                 action: t('domus', 'Add {entity}', { entity: t('domus', 'Tenancy') })
             };
-            const labels = getRoleConfig().tenancyLabels || {};
+            const labels = (record ? roleConfigs[record.assignmentType === 'ownership' ? 'buildingMgmt' : 'landlord'] : getRoleConfig()).tenancyLabels || {};
             return {
                 singular: labels.singular || defaults.singular,
                 plural: labels.plural || defaults.plural,

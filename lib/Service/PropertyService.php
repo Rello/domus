@@ -136,6 +136,10 @@ class PropertyService {
     }
 
     public function deleteProperty(int $id, string $userId): void {
+        $this->bookingMapper->withFinancialLocks([$id], [], $userId, fn() => $this->deletePropertyLocked($id, $userId));
+    }
+
+    private function deletePropertyLocked(int $id, string $userId): void {
         $this->connection->beginTransaction();
         try {
             $property = $this->getPropertyForUser($id, $userId);
@@ -145,6 +149,11 @@ class PropertyService {
             $distributionKeyIds = array_values(array_filter(array_map(fn($key) => $key->getId(), $distributionKeys)));
 
             $bookings = $this->bookingMapper->findByUser($userId, ['propertyId' => $id]);
+            foreach ($bookings as $booking) {
+                if ($booking->getAllocationSnapshot() !== null || $booking->getSourcePropertyBookingId() !== null || $booking->getStatus() === 'distributed') {
+                    throw new \OCA\Domus\Exception\ConflictException($this->l10n->t('Allocation history cannot be edited or deleted.'));
+                }
+            }
             foreach ($units as $unit) {
                 $this->unitService->deleteUnit($unit->getId(), $userId);
             }
@@ -257,7 +266,7 @@ class PropertyService {
 
     private function resolveUsageRoleFilter(string $role): string|bool|null {
         if ($this->permissionService->isBuildingManagement($role)) {
-            return 'manager';
+            return null; // Legacy usage_role is descriptive; all properties belong to Building Mgmt.
         }
 
         if ($this->permissionService->isLandlord($role)) {

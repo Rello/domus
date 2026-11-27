@@ -113,6 +113,7 @@ class FinancialHistoryService {
             foreach ($this->mapper->rows('domus_bookings', ['unit_id' => $id], $userId) as $row) $allBookings[(int)$row['id']] = $row;
             array_push($plan['closures'], ...$this->mapper->rows('domus_booking_years', ['unit_id' => $id], $userId, false));
             foreach ($this->mapper->rows('domus_tenancies', ['unit_id' => $id], $userId) as $row) {
+                if (($row['assignment_type'] ?? 'tenancy') !== 'tenancy') continue;
                 if ($row['start_date'] >= $plan['cutoff']) continue;
                 if (!empty($row['end_date']) && $row['end_date'] < $plan['cutoff']) $plan['deleteTenancies'][] = $row;
                 else $plan['adjustTenancies'][] = $row;
@@ -127,6 +128,7 @@ class FinancialHistoryService {
         }
         $bookingIds = array_fill_keys(array_column($plan['bookings'], 'id'), true);
         foreach ($plan['bookings'] as $booking) {
+            if (!empty($booking['allocation_snapshot'])) $plan['blockers'][] = $this->l10n->t('Allocation history cannot be edited or deleted.');
             $sourceId = $booking['source_property_booking_id'] ?? null;
             if ($sourceId !== null && !isset($bookingIds[$sourceId])) $plan['blockers'][] = $this->distributionBlocker();
         }

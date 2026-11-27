@@ -1062,6 +1062,19 @@
     border-radius: var(--domus-border-radius);
 }
 
+.domus-tenancy-partner-search {
+    min-width: 0;
+    box-sizing: border-box;
+}
+
+.domus-tenancy-partner-status {
+    margin: 0;
+}
+
+.domus-tenancy-partner-status:not(:empty) {
+    padding: 8px;
+}
+
 .domus-tenancy-partners .domus-tenancy-partner {
     display: flex;
     flex-direction: row;
@@ -1074,6 +1087,10 @@
     overflow-wrap: anywhere;
     font-weight: normal;
     box-sizing: border-box;
+}
+
+.domus-tenancy-partners .domus-tenancy-partner[hidden] {
+    display: none;
 }
 
 .domus-tenancy-partners .domus-tenancy-partner input[type="checkbox"] {
@@ -5908,6 +5925,40 @@ a.domus-back-button:hover { text-decoration: underline; background: transparent;
 .domus-checkbox-row[hidden] { display: none; }
 .domus-checkbox-row > label { margin: 0; flex: 1; }
 .domus-form .domus-checkbox-row > label { display: block; margin: 0; font-weight: normal; }
+.domus-booking-copy .domus-checkbox-row + .domus-checkbox-row { border-block-start: var(--domus-border); }
+.domus-form.domus-booking-copy .domus-checkbox-row > label {
+    display: grid;
+    grid-template-columns: auto minmax(0, 1fr) auto;
+    align-items: center;
+    gap: 10px;
+    min-width: 0;
+    padding-block: 10px;
+    cursor: pointer;
+}
+.domus-booking-copy .domus-checkbox-row > input:disabled + label { cursor: default; }
+.domus-booking-copy-details {
+    grid-column: 2;
+    display: grid;
+    gap: 2px;
+    overflow-wrap: anywhere;
+}
+.domus-booking-copy-details > span { color: var(--color-text-maxcontrast); }
+.domus-booking-copy-amount {
+    grid-column: 3;
+    text-align: end;
+    font-weight: 600;
+    font-variant-numeric: tabular-nums;
+}
+.domus-booking-copy [data-copy-error]:empty { display: none; }
+@media (max-width: 420px) {
+    .domus-modal.domus-modal-booking-copy { --domus-modal-inline-padding: 16px; }
+    .domus-modal-booking-copy .domus-modal-body { padding-block: 12px; }
+    .domus-form.domus-booking-copy .domus-checkbox-row > label {
+        grid-template-columns: auto minmax(0, 1fr);
+        row-gap: 4px;
+    }
+    .domus-booking-copy-amount { grid-column: 2; }
+}
 .domus-checkbox-row > input[type="checkbox"]:not(.checkbox),
 .domus-settings label > input[type="checkbox"] { width: 20px; height: 20px; min-height: 0; margin: 0; flex: 0 0 20px; }
 .domus-settings label:has(> input[type="checkbox"]) { display: flex; align-items: center; gap: 8px; }

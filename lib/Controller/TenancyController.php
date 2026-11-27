@@ -69,8 +69,9 @@ class TenancyController extends Controller {
     }
 
     #[NoAdminRequired]
-    public function update(int $id, ?int $unitId = null, ?string $startDate = null, ?string $endDate = null, ?string $baseRent = null, ?string $serviceCharge = null, ?string $deposit = null, ?string $conditions = null, ?array $partnerIds = null): DataResponse {
+    public function update(int $id, ?int $unitId = null, ?string $startDate = null, ?string $endDate = null, ?string $baseRent = null, ?string $serviceCharge = null, ?string $deposit = null, ?string $conditions = null, ?array $partnerIds = null, ?string $assignmentType = null): DataResponse {
         $data = array_filter([
+            'assignmentType' => $assignmentType,
             'unitId' => $unitId,
             'startDate' => $startDate,
             'endDate' => $endDate,

@@ -24,7 +24,7 @@ class RentIncreaseReportService {
         $unit = $this->units->findForUser($tenancy->getUnitId(), $userId);
         if (!$unit) throw new ResourceNotFoundException($this->l10n->t('Unit not found.'));
         $invalid = $this->l10n->t('Invalid rent increase calculation.');
-        if ($tenancy->getStatus() !== 'active') throw new \InvalidArgumentException($invalid);
+        if (!$tenancy->isRental() || $tenancy->getStatus() !== 'active') throw new \InvalidArgumentException($invalid);
         foreach ([$documentDate, $consentDeadline, $effectiveDate] as $date) InputValidation::assertDate($date, $this->l10n->t('Enter valid document, consent and effective dates.'));
         if ($consentDeadline < $documentDate || $effectiveDate <= $documentDate || $rentIndexYear < 1 || $rentIndexYear > 9999) {
             throw new \InvalidArgumentException($this->l10n->t('The consent deadline must not precede the document date, and the effective date must follow the document date.'));

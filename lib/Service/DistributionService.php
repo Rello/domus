@@ -34,6 +34,11 @@ class DistributionService {
     ) {
     }
 
+    /** Read-only deterministic calculation; lifecycle writes belong to AllocationService. */
+    public function preview(int $bookingId, string $userId): array {
+        return $this->buildPreview($this->buildDistributionContext($bookingId, $userId));
+    }
+
     /**
      * @throws DbException
      */
@@ -46,6 +51,13 @@ class DistributionService {
         }
 
         $preview = $this->buildPreview($context);
+        $this->postValidatedSnapshot($booking, $preview, $userId);
+        $preview['status'] = $booking->getStatus();
+        return $preview;
+    }
+
+    /** Internal materializer: caller holds financial locks and validated this exact snapshot. */
+    public function postValidatedSnapshot(Booking $booking, array $preview, string $userId): void {
         $now = time();
 
         $this->connection->beginTransaction();
@@ -63,8 +75,8 @@ class DistributionService {
                 $unitBooking->setDescription($booking->getDescription());
                 $unitBooking->setDistributionKeyId($booking->getDistributionKeyId());
                 $unitBooking->setStatus('locked');
-                $unitBooking->setPeriodFrom($context['period']['from']);
-                $unitBooking->setPeriodTo($context['period']['to']);
+                $unitBooking->setPeriodFrom($preview['period']['from']);
+                $unitBooking->setPeriodTo($preview['period']['to']);
                 $unitBooking->setSourcePropertyBookingId($booking->getId());
                 $unitBooking->setCreatedAt($now);
                 $unitBooking->setUpdatedAt($now);
@@ -81,9 +93,6 @@ class DistributionService {
             throw $e;
         }
 
-        $context['booking'] = $booking;
-
-        return $this->buildPreview($context);
     }
 
     /**
@@ -157,6 +166,7 @@ class DistributionService {
                 continue;
             }
             $distributionKey = $distributionMap[$distributionKeyId] ?? null;
+            $snapshot = $booking->getAllocationSnapshot() === null ? null : json_decode($booking->getAllocationSnapshot(), true, 512, JSON_THROW_ON_ERROR);
             if ($booking->getStatus() !== 'draft') {
                 // Locked postings are authoritative even if the key, values or units changed.
                 $shareAmount = $persistedBySource[$booking->getId()] ?? 0.0;
@@ -186,10 +196,10 @@ class DistributionService {
                 $rows[$account] = [
                     'bookingId' => $booking->getId(),
                     'account' => $account,
-                    'accountLabel' => $this->accountService->label($account, $this->l10n),
+                    'accountLabel' => $snapshot['accountLabel'] ?? $this->accountService->label($account, $this->l10n),
                     'date' => $booking->getDate(),
                     'distributionKeyId' => $distributionKeyId,
-                    'distributionKeyName' => $distributionKey?->getName() ?? $this->l10n->t('Unit allocation'),
+                    'distributionKeyName' => $snapshot['distributionKey']['name'] ?? $distributionKey?->getName() ?? $this->l10n->t('Unit allocation'),
                     'distributionKeyType' => $booking->getStatus() === 'draft' ? $distributionKey->getType() : 'unit-allocation',
                     'shareValue' => $shareValue,
                     'shareBase' => $shareBase,
@@ -269,7 +279,7 @@ class DistributionService {
         if (!$booking) {
             throw new ResourceNotFoundException($this->l10n->t('Booking not found.'));
         }
-        if ($booking->getPropertyId() === null) {
+        if ($booking->getPropertyId() === null || $booking->getUnitId() !== null || $booking->getSourcePropertyBookingId() !== null) {
             throw new \InvalidArgumentException($this->l10n->t('Distribution is only available for property bookings.'));
         }
 
@@ -287,6 +297,7 @@ class DistributionService {
             throw new ResourceNotFoundException($this->l10n->t('Distribution key not found for this property.'));
         }
 
+        InputValidation::assertMoney($booking->getAmount(), $this->l10n->t('Invalid booking amount.'), true);
         $period = $this->getBookingPeriod($booking);
         $this->assertKeyInPeriod($distributionKey, $period);
 
@@ -295,6 +306,7 @@ class DistributionService {
             throw new \InvalidArgumentException($this->l10n->t('No units found for this property.'));
         }
 
+        usort($units, static fn($a, $b) => $a->getId() <=> $b->getId());
         $unitValues = $this->collectUnitValues($distributionKey, $period, $userId, $units);
         $shares = $this->calculateAllocation($booking, $distributionKey, $units, $unitValues);
 
@@ -303,6 +315,8 @@ class DistributionService {
             'distributionKey' => $distributionKey,
             'period' => $period,
             'shares' => $shares,
+            'unitInputs' => array_map(static fn($unit) => ['unitId' => $unit->getId(), 'unitLabel' => $unit->getLabel(), 'livingArea' => $unit->getLivingArea(), 'value' => $unitValues[$unit->getId()] ?? null], $units),
+            'datedValues' => array_map(static fn($value) => $value->jsonSerialize(), $this->distributionKeyUnitMapper->findValidForKey((int)$distributionKey->getId(), $userId, $period['from'], $period['to'])),
         ];
     }
 
@@ -312,51 +326,82 @@ class DistributionService {
         $period = $context['period'];
         $amount = (float)$booking->getAmount();
         $shares = $context['shares'];
+        usort($context['datedValues'], static fn($a, $b) => ($a['unitId'] <=> $b['unitId']) ?: ($a['id'] <=> $b['id']));
 
         return [
+            'schemaVersion' => 1,
+            'calculationVersion' => 1,
+            'precision' => ['moneyDecimals' => 2, 'fractionalCentDecimals' => 8],
+            'rounding' => 'largest-remainder-cents-smaller-share-then-descending-unit-id-ties',
+            'source' => array_diff_key($booking->jsonSerialize(), array_flip(['allocationSnapshot', 'allocationReversal', 'hasDocuments'])),
+            'accountLabel' => $this->accountService->label((string)$booking->getAccount(), $this->l10n),
             'bookingId' => $booking->getId(),
             'status' => $booking->getStatus(),
             'distributionKey' => [
                 'id' => $distributionKey->getId(),
                 'type' => $distributionKey->getType(),
                 'name' => $distributionKey->getName(),
+                'config' => json_decode($distributionKey->getConfigJson() ?? 'null', true),
+                'validFrom' => $distributionKey->getValidFrom(),
+                'validTo' => $distributionKey->getValidTo(),
             ],
             'period' => $period,
+            'unitInputs' => $context['unitInputs'],
+            'datedValues' => $context['datedValues'],
             'total' => $amount,
+            'sourceTotal' => $amount,
+            'allocatedTotal' => round(array_sum(array_column($shares, 'amount')), 2),
+            'unrepresentedTotal' => round($amount - array_sum(array_column($shares, 'amount')), 2),
             'shares' => array_values($shares),
         ];
     }
 
     private function allocateShares(array $units, array $values, float $base, string $amount): array {
-        $result = [];
-        $cents = Money::toCents($amount);
-        $runningTotal = 0;
-        // An explicit base can include units outside this portfolio. Only the
-        // represented portion is distributable; the rest is not a rounding remainder.
-        $representedCents = Money::share($cents, (float)array_sum($values), $base);
-        $lastWeightedUnit = null;
-        foreach ($units as $unit) {
-            if (($values[$unit->getId()] ?? 0) > 0) {
-                $lastWeightedUnit = $unit->getId();
-            }
+        if (abs((float)$amount) > 9000000000000) {
+            throw new \InvalidArgumentException($this->l10n->t('Invalid booking amount.'));
         }
-
+        $representedValue = array_sum($values);
+        if ($representedValue / $base > 1.0000000001) {
+            throw new \InvalidArgumentException($this->l10n->t('Represented allocation values exceed the property base.'));
+        }
+        $base = max($base, $representedValue);
+        $sourceCents = Money::toCents($amount);
+        // Reconcile only the represented portion. Using the raw values and base
+        // preserves exact half cents, and the largest remainders avoid negative shares.
+        $target = Money::share(abs($sourceCents), $representedValue, $base);
+        $cents = [];
+        $fractions = [];
         foreach ($units as $unit) {
             $unitId = $unit->getId();
             if (!array_key_exists($unitId, $values)) {
                 throw new \InvalidArgumentException($this->l10n->t('Missing distribution weight for unit %s.', [$unit->getLabel()]));
             }
-            if ($unitId === $lastWeightedUnit) {
-                $shareCents = $representedCents - $runningTotal;
-            } else {
-                $shareCents = Money::share($cents, (float)$values[$unitId], $base);
-                $runningTotal += $shareCents;
+            $raw = round(abs($sourceCents) * $values[$unitId] / $base, 8);
+            $cents[$unitId] = (int)floor($raw);
+            $fractions[$unitId] = $raw - $cents[$unitId];
+        }
+        $order = array_keys($fractions);
+        // For equal fractions, rounding up the smaller share avoids a larger
+        // relative shortfall. Equal shares use descending unit IDs.
+        usort($order, static fn($a, $b) => ($fractions[$b] <=> $fractions[$a])
+            ?: ($values[$a] <=> $values[$b]) ?: ($b <=> $a));
+        $remainder = $target - array_sum($cents);
+        foreach ($order as $unitId) {
+            if ($remainder <= 0) {
+                break;
             }
+            $cents[$unitId]++;
+            $remainder--;
+        }
 
+        $sign = $sourceCents < 0 ? -1 : 1;
+        $result = [];
+        foreach ($units as $unit) {
+            $unitId = $unit->getId();
             $result[$unitId] = [
                 'unitId' => $unitId,
                 'unitLabel' => $unit->getLabel(),
-                'amount' => $shareCents / 100.0,
+                'amount' => $sign * $cents[$unitId] / 100.0,
                 'weight' => $values[$unitId] / $base,
             ];
         }
@@ -372,13 +417,10 @@ class DistributionService {
         $entries = $this->distributionKeyUnitMapper->findValidForKey((int)$distributionKey->getId(), $userId, $period['from'], $period['to']);
         foreach ($entries as $entry) {
             $unitId = $entry->getUnitId();
-            $current = $values[$unitId] ?? null;
-            if ($current === null || $entry->getValidFrom() > $current['validFrom']) {
-                $values[$unitId] = [
-                    'value' => (float)$entry->getValue(),
-                    'validFrom' => $entry->getValidFrom(),
-                ];
+            if (isset($values[$unitId]) || $entry->getValidFrom() > $period['from'] || ($entry->getValidTo() !== null && $entry->getValidTo() < $period['to'])) {
+                throw new \InvalidArgumentException($this->l10n->t('Allocation values change or overlap during this period. Split the booking period or correct the values.'));
             }
+            $values[$unitId] = ['value' => (float)$entry->getValue(), 'validFrom' => $entry->getValidFrom()];
         }
 
         $type = strtolower($distributionKey->getType());
@@ -444,13 +486,28 @@ class DistributionService {
         if (in_array($type, ['persons', 'consumption', 'manual'], true)) {
             $shares = $this->calculateRawValuesByType($type, $units, $unitValues);
             $base = array_sum($shares);
-            if ($base <= 0) {
+            if (!is_finite($base) || $base <= 0) {
                 throw new \InvalidArgumentException($this->l10n->t('Distribution values must be greater than zero.'));
             }
             return ['shares' => $shares, 'base' => $base];
         }
 
         throw new \InvalidArgumentException($this->l10n->t('Unsupported distribution type.'));
+    }
+
+    public static function assertMixedConfiguration(array $parts): void {
+        $seen = []; $entered = 0;
+        foreach ($parts as $part) {
+            $type = is_array($part) ? ($part['type'] ?? '') : '';
+            $weight = is_array($part) ? ($part['weight'] ?? null) : null;
+            if (!in_array($type, ['area', 'unit', 'mea', 'persons', 'consumption', 'manual'], true)
+                || isset($seen[$type]) || !is_numeric($weight) || !is_finite((float)$weight) || (float)$weight <= 0) {
+                throw new \InvalidArgumentException('Mixed allocation requires distinct supported methods and positive finite weights.');
+            }
+            $seen[$type] = true;
+            if (!in_array($type, ['area', 'unit'], true)) $entered++;
+        }
+        if (count($parts) < 2 || $entered > 1 || !is_finite(array_sum(array_column($parts, 'weight')))) throw new \InvalidArgumentException('Mixed allocation supports at most one entered-value method.');
     }
 
     private function calculateMixedShareDetails(DistributionKey $distributionKey, array $units, array $unitValues): array {
@@ -467,6 +524,8 @@ class DistributionService {
             throw new \InvalidArgumentException($this->l10n->t('Mixed distribution requires configuration.'));
         }
 
+        try { self::assertMixedConfiguration($parts); }
+        catch (\InvalidArgumentException $e) { throw new \InvalidArgumentException($this->l10n->t($e->getMessage())); }
         $aggregated = [];
         foreach ($parts as $part) {
             if (!is_array($part) || !isset($part['type'], $part['weight'])) {
@@ -497,7 +556,7 @@ class DistributionService {
         }
 
         $base = array_sum($aggregated);
-        if ($base <= 0) {
+        if (!is_finite($base) || $base <= 0) {
             throw new \InvalidArgumentException($this->l10n->t('Distribution values must be greater than zero.'));
         }
 
@@ -549,7 +608,7 @@ class DistributionService {
         }
         $decoded = json_decode((string)$config, true);
         $base = is_array($decoded) && isset($decoded['base']) ? (float)$decoded['base'] : 0.0;
-        if ($base <= 0) {
+        if (!is_finite($base) || $base <= 0) {
             throw new \InvalidArgumentException($this->l10n->t('Distribution base must be greater than zero.'));
         }
 
@@ -557,10 +616,10 @@ class DistributionService {
     }
 
     private function assertKeyInPeriod(DistributionKey $distributionKey, array $period): void {
-        if ($distributionKey->getValidFrom() > $period['to']) {
+        if ($distributionKey->getValidFrom() > $period['from']) {
             throw new \InvalidArgumentException($this->l10n->t('Distribution key is not valid for the booking period.'));
         }
-        if ($distributionKey->getValidTo() !== null && $distributionKey->getValidTo() < $period['from']) {
+        if ($distributionKey->getValidTo() !== null && $distributionKey->getValidTo() < $period['to']) {
             throw new \InvalidArgumentException($this->l10n->t('Distribution key is not valid for the booking period.'));
         }
     }

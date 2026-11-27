@@ -66,7 +66,7 @@ class DashboardService {
 
         $bookings = $this->bookingMapper->findByUser($userId, ['year' => $year]);
         if ($isBuildingManagement) {
-            $bookings = array_filter($bookings, fn(Booking $booking) => $this->bookingMatchesManagedScope($booking, $propertyIds, $unitIds));
+            $bookings = array_filter($bookings, fn(Booking $booking) => $booking->getSourcePropertyBookingId() === null && $this->bookingMatchesManagedScope($booking, $propertyIds, $unitIds));
         } else {
             $bookings = array_filter($bookings, fn(Booking $booking) => in_array($booking->getUnitId(), $unitIds, true));
         }
@@ -192,6 +192,7 @@ class DashboardService {
                 return false;
             }
 
+            if ($tenancy->getAssignmentType() !== ($expectedPartnerType === 'owner' ? 'ownership' : 'tenancy')) return false;
             $partners = $tenancy->getPartners();
             if ($expectedPartnerType === null) {
                 return true;

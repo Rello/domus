@@ -94,7 +94,7 @@ class PermissionService {
         }
 
         foreach (['baseRent', 'serviceCharge', 'deposit'] as $field) {
-            if (array_key_exists($field, $payload) && $payload[$field] !== null && $payload[$field] !== '') {
+            if (array_key_exists($field, $payload) && $payload[$field] !== null && $payload[$field] !== '' && (!is_numeric($payload[$field]) || (float)$payload[$field] !== 0.0)) {
                 throw new \InvalidArgumentException($this->l10n->t('Field %s cannot be set for building management.', [$field]));
             }
             }

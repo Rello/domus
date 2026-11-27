@@ -197,6 +197,21 @@
                 '<dt>' + escape(label) + '</dt><dd>' + escape(value || '—') + '</dd>').join('') + '</dl>';
         }
 
+        function captureAssignmentContext() {
+            const role = Domus.Role.getCurrentRole();
+            const teamId = Domus.state.managementContext?.activeTeamId;
+            return () => role === Domus.Role.getCurrentRole() && teamId === Domus.state.managementContext?.activeTeamId;
+        }
+
+        function isOwnerAssignment(record) {
+            return record?.assignmentType === 'ownership';
+        }
+
+        function filterForView(records) {
+            const ownerView = Domus.Role.isBuildingMgmtView();
+            return (records || []).filter(record => isOwnerAssignment(record) === ownerView);
+        }
+
         function formatUnitLabel(tenancy) {
             if (tenancy.unitLabel) {
                 return tenancy.unitLabel;
@@ -249,7 +264,7 @@
                 return '<a class="domus-table-action-link" data-domus-row-link href="' +
                     Domus.Utils.escapeHtml(href) + '">' + content + '</a>';
             }
-            const label = Domus.Role.getTenancyLabels().singular + ' #' + tenancy.id;
+            const label = Domus.Role.getTenancyLabels(tenancy).singular + ' #' + tenancy.id;
             return '<a class="domus-table-action-link" data-domus-row-link href="' +
                 Domus.Utils.escapeHtml(Domus.Router.url('tenancyDetail', [tenancy.id])) + '" aria-label="' + Domus.Utils.escapeHtml(label) + '">' +
                 content + '</a>';
@@ -271,7 +286,7 @@
                     const toolbar = '<div class="domus-toolbar">' +
                         (canManageTenancies && tenancyLabels.action ? Domus.UI.buildIconButton('domus-icon-add', tenancyLabels.action, { id: 'domus-tenancy-create' }) : '') +
                         '</div>';
-                    const rows = sortByStartDate(tenancies).map(tn => {
+                    const rows = sortByStartDate(filterForView(tenancies)).map(tn => {
                         const partnerLabel = Domus.Partners.renderPartnerContactList(tn.partners, {
                             fallbackName: tn.partnerName,
                             emptyLabel: '—'
@@ -280,9 +295,9 @@
                             cells: [
                                 buildTenancyLink(tn, Domus.Utils.escapeHtml(formatUnitLabel(tn))),
                                 partnerLabel || Domus.Utils.escapeHtml(''),
-                                Domus.Utils.escapeHtml(Domus.Utils.formatCurrency(tn.baseRent) || '—'),
+                                ...(!Domus.Role.isBuildingMgmtView() ? [Domus.Utils.escapeHtml(Domus.Utils.formatCurrency(tn.baseRent) || '—'),
                                 Domus.Utils.escapeHtml(formatRentPerSquareMeter(tn)),
-                                Domus.Utils.escapeHtml(Domus.Utils.formatCurrency(tn.serviceCharge) || '—'),
+                                Domus.Utils.escapeHtml(Domus.Utils.formatCurrency(tn.serviceCharge) || '—')] : []),
                                 Domus.Utils.escapeHtml(formatStatusLabel(tn.status))
                             ],
                             dataset: { navigate: 'tenancyDetail', args: tn.id }
@@ -290,7 +305,7 @@
                     });
                     const hasRows = rows.length > 0;
                     const table = Domus.UI.buildTable([
-                        t('domus', 'Unit'), t('domus', 'Partner'), t('domus', 'Base rent'), t('domus', 'Base rent per m²'), t('domus', 'Service charge'), t('domus', 'Status')
+                        t('domus', 'Unit'), t('domus', 'Partner'), ...(!Domus.Role.isBuildingMgmtView() ? [t('domus', 'Base rent'), t('domus', 'Base rent per m²'), t('domus', 'Service charge')] : []), t('domus', 'Status')
                     ], rows);
                     const emptyState = Domus.UI.buildEmptyStateAction(
                         t('domus', 'There is no {entity} yet. Create the first one', {
@@ -318,7 +333,9 @@
             const hideUnitColumn = Boolean(options.hideUnitColumn);
             const hidePartnersColumn = Boolean(options.hidePartnersColumn);
             const statusAsBadge = Boolean(options.statusAsBadge);
-            const hideRentPerSquareMeter = Boolean(options.hideRentPerSquareMeter);
+            tenancies = filterForView(tenancies);
+            const hideFinancialFields = Domus.Role.isBuildingMgmtView();
+            const hideRentPerSquareMeter = hideFinancialFields || Boolean(options.hideRentPerSquareMeter);
             const headers = [];
             if (!hideUnitColumn) {
                 headers.push(t('domus', 'Unit'));
@@ -326,11 +343,12 @@
             if (!hidePartnersColumn) {
                 headers.push(t('domus', 'Partners'));
             }
-            headers.push(t('domus', 'Base rent'));
+            if (!hideFinancialFields) headers.push(t('domus', 'Base rent'));
             if (!hideRentPerSquareMeter) {
                 headers.push(t('domus', 'Base rent per m²'));
             }
-            headers.push(t('domus', 'Service charge'), t('domus', 'Status'), t('domus', 'Period'));
+            if (!hideFinancialFields) headers.push(t('domus', 'Service charge'));
+            headers.push(t('domus', 'Status'), t('domus', 'Period'));
 
             const rows = sortByStartDate(tenancies).map(tn => {
                 const navigation = options.navigation ? options.navigation(tn) : { navigate: 'tenancyDetail', args: tn.id };
@@ -349,12 +367,12 @@
                 const statusContent = statusAsBadge
                     ? renderStatusBadge(tn.status)
                     : Domus.Utils.escapeHtml(formatStatusLabel(tn.status));
-                cells.push(Domus.Utils.escapeHtml(Domus.Utils.formatCurrency(tn.baseRent) || '—'));
+                if (!hideFinancialFields) cells.push(Domus.Utils.escapeHtml(Domus.Utils.formatCurrency(tn.baseRent) || '—'));
                 if (!hideRentPerSquareMeter) {
                     cells.push(Domus.Utils.escapeHtml(formatRentPerSquareMeter(tn)));
                 }
                 cells.push(
-                    Domus.Utils.escapeHtml(Domus.Utils.formatCurrency(tn.serviceCharge) || '—'),
+                    ...(!hideFinancialFields ? [Domus.Utils.escapeHtml(Domus.Utils.formatCurrency(tn.serviceCharge) || '—')] : []),
                     hideUnitColumn && hidePartnersColumn ? buildTenancyLink(tn, statusContent, options.navigation ? navigation : null) : statusContent,
                     Domus.Utils.escapeHtml([Domus.Utils.formatDate(tn.startDate), tn.endDate ? Domus.Utils.formatDate(tn.endDate) : t('domus', 'Ongoing')].filter(Boolean).join(' – '))
                 );
@@ -373,16 +391,19 @@
         }
 
         function openTenancyCreateForm(prefill = {}, onCreated, submitFn = Domus.Api.createTenancy, title, successMessage, modalOptions = {}) {
+            const isCurrentContext = captureAssignmentContext();
             if (!Domus.Access.require('manageTenancies')) return;
-            const tenancyLabels = Domus.Role.getTenancyLabels();
+            const tenancyLabels = Domus.Role.getTenancyLabels(prefill.id ? prefill : undefined);
+            const hideFinancialFields = prefill.id ? isOwnerAssignment(prefill) : Domus.Role.isBuildingMgmtView();
             const effectiveTitle = title || t('domus', 'Add {entity}', { entity: tenancyLabels.singular });
             const effectiveSuccessMessage = successMessage || t('domus', '{entity} created.', { entity: Domus.Role.getTenancyLabels().singular });
-            const partnerTypeFilter = Domus.Role.isBuildingMgmtView() ? 'owner' : 'tenant';
+            const partnerTypeFilter = hideFinancialFields ? 'owner' : 'tenant';
             Promise.all([
                 Domus.Api.getUnits(),
                 Domus.Api.getPartners(partnerTypeFilter)
             ])
                 .then(([units, partners]) => {
+                    if (!isCurrentContext()) return;
                     const unitOptions = (units || []).map(u => ({
                         value: u.id,
                         label: u.label || `${t('domus', 'Unit')} #${u.id}`
@@ -395,7 +416,7 @@
                     }));
 
                     const content = buildTenancyForm(unitOptions, partnerOptions, prefill, {
-                        hideFinancialFields: Domus.Permission.hideTenancyFinancialFields(),
+                        hideFinancialFields: hideFinancialFields,
                         lockPartnerIds: modalOptions.lockPartnerIds === true,
                         hideUnitField: modalOptions.hideUnitField === true,
                         hidePartnerField: modalOptions.hidePartnerField === true,
@@ -416,90 +437,83 @@
                         })
                         .catch(err => Domus.UI.showNotification(err.message, 'error')),
                     {
-                        requireFinancialFields: !Domus.Permission.hideTenancyFinancialFields(),
+                        isCurrentContext,
+                        requireFinancialFields: !hideFinancialFields,
                         requireAssignmentFields: modalOptions.requireAssignmentFields !== false
                     });
                 })
                 .catch(err => Domus.UI.showNotification(err.message, 'error'));
         }
 
-        function getTenancyWorkflowSteps(partnerTypeLabel) {
+        function getTenancyWorkflowSteps(partnerTypeLabel, addSecondTenant = false) {
             return [
                 { label: t('domus', 'Create {partnerType}', { partnerType: partnerTypeLabel }) },
-                { label: t('domus', 'Create tenancy') }
+                ...(addSecondTenant ? [{ label: t('domus', 'Create second tenant') }] : []),
+                { label: t('domus', 'Create {entity}', { entity: Domus.Role.getTenancyLabels().singular }) }
             ];
         }
 
-        function openGuidedPartnerStep(prefill, steps, partnerType, partnerTypeLabel, onFinished) {
-            const partnerTypeConfig = {
-                defaultType: partnerType,
-                hideField: true,
-                disabled: true
-            };
-            Promise.all([
-                Domus.Api.getPartners(partnerType),
-                partnerType === 'tenant' && prefill?.unitId ? Domus.Api.getUnits() : Promise.resolve([])
-            ])
-                .then(([partners, units]) => {
-                    const unit = (units || []).find(unit => String(unit.id) === String(prefill?.unitId));
-                    const newPartner = {
-                        partnerType,
-                        street: unit?.street || '',
-                        zip: unit?.zip || '',
-                        city: unit?.city || '',
-                        country: unit?.country || ''
-                    };
-                    const existingPartners = (partners || []).filter(partner => partner.partnerType === partnerType);
-                    const existingSelect = '<select name="existingPartnerId">' +
-                        '<option value="">' + Domus.Utils.escapeHtml(t('domus', 'Create new {partnerType}', { partnerType: partnerTypeLabel })) + '</option>' +
-                        existingPartners.map(partner => '<option value="' + Domus.Utils.escapeHtml(partner.id) + '">' + Domus.Utils.escapeHtml(partner.name || `${partnerTypeLabel} #${partner.id}`) + '</option>').join('') +
-                        '</select>';
-                    const existingRow = Domus.UI.buildFormRow({
-                        label: t('domus', 'Existing {partnerType}', { partnerType: partnerTypeLabel }),
-                        content: existingSelect
-                    });
-                    const fields = Domus.Partners.buildPartnerFields(
-                        newPartner,
-                        {
-                            mode: 'edit',
-                            rowClassName: 'domus-guided-partner-field',
-                            partnerTypeConfig
-                        }
-                    );
+        function openGuidedPartnerStep(workflow, firstPartner) {
+            const { partnerType, partnerTypeLabel, newPartner } = workflow;
+            const stepIndex = firstPartner ? 1 : 0;
+            const steps = getTenancyWorkflowSteps(partnerTypeLabel, Boolean(firstPartner));
+            const existingPartners = workflow.existingPartners.filter(partner => String(partner.id) !== String(firstPartner?.id));
+            const existingSelect = '<select name="existingPartnerId">' +
+                '<option value="">' + Domus.Utils.escapeHtml(t('domus', 'Create new {partnerType}', { partnerType: partnerTypeLabel })) + '</option>' +
+                existingPartners.map(partner => '<option value="' + Domus.Utils.escapeHtml(partner.id) + '">' + Domus.Utils.escapeHtml(partner.name || `${partnerTypeLabel} #${partner.id}`) + '</option>').join('') +
+                '</select>';
+            const existingRow = Domus.UI.buildFormRow({
+                label: t('domus', 'Existing {partnerType}', { partnerType: partnerTypeLabel }),
+                content: existingSelect
+            });
+            const fields = Domus.Partners.buildPartnerFields(newPartner, {
+                mode: 'edit',
+                rowClassName: 'domus-guided-partner-field',
+                partnerTypeConfig: { defaultType: partnerType, hideField: true, disabled: true }
+            });
+            const secondTenantOption = partnerType === 'tenant' && !firstPartner
+                ? '<div class="domus-checkbox-row">' +
+                    '<input type="checkbox" class="checkbox" id="domus-add-second-tenant">' +
+                    '<label for="domus-add-second-tenant">' + Domus.Utils.escapeHtml(t('domus', 'Add second tenant')) + '</label>' +
+                    '</div>'
+                : '';
 
-                    const content = '<div class="domus-form">' +
-                        '<form id="domus-guided-partner-form">' +
-                        fields.hiddenFields.join('') +
-                        Domus.UI.buildFormTable([existingRow].concat(fields.rows)) +
-                        '<div class="domus-form-actions">' +
-                        '<button type="button" id="domus-guided-partner-cancel">' + Domus.Utils.escapeHtml(t('domus', 'Cancel')) + '</button>' +
-                        '<button type="submit" class="primary">' + Domus.Utils.escapeHtml(t('domus', 'Next')) + '</button>' +
-                        '</div>' +
-                        '</form>' +
-                        '</div>';
+            const content = '<div class="domus-form">' +
+                '<form id="domus-guided-partner-form">' +
+                fields.hiddenFields.join('') +
+                Domus.UI.buildFormTable([existingRow].concat(fields.rows)) +
+                secondTenantOption +
+                '<div class="domus-form-actions">' +
+                '<button type="button" id="domus-guided-partner-cancel">' + Domus.Utils.escapeHtml(t('domus', 'Cancel')) + '</button>' +
+                '<button type="submit" class="primary">' + Domus.Utils.escapeHtml(t('domus', 'Next')) + '</button>' +
+                '</div>' +
+                '</form>' +
+                '</div>';
 
-                    const modal = Domus.UI.openModal({
-                        title: t('domus', 'Create {partnerType}', { partnerType: partnerTypeLabel }),
-                        content: Domus.UI.buildGuidedWorkflowLayout(steps, 0, content),
-                        size: 'large'
-                    });
-                    bindGuidedPartnerStep(modal, {
-                        prefill,
-                        steps,
-                        onFinished,
-                        existingPartners
-                    });
-                })
-                .catch(err => Domus.UI.showNotification(err.message, 'error'));
+            const modal = Domus.UI.openModal({
+                title: steps[stepIndex].label,
+                content: Domus.UI.buildGuidedWorkflowLayout(steps, stepIndex, content),
+                size: 'large'
+            });
+            bindGuidedPartnerStep(modal, existingPartners, workflow.isCurrentContext, (partner, addSecondTenant) => {
+                if (addSecondTenant) {
+                    openGuidedPartnerStep(workflow, partner);
+                    return;
+                }
+                const partners = firstPartner ? [firstPartner, partner] : [partner];
+                openGuidedTenancyStep(workflow.prefill, partners, steps, workflow.onFinished);
+            });
         }
 
-        function bindGuidedPartnerStep(modalContext, options) {
+        function bindGuidedPartnerStep(modalContext, existingPartners, isCurrentContext, onNext) {
             const form = modalContext.modalEl.querySelector('#domus-guided-partner-form');
             const cancel = modalContext.modalEl.querySelector('#domus-guided-partner-cancel');
             const existingSelect = form?.querySelector('select[name="existingPartnerId"]');
             const partnerFields = form?.querySelectorAll('.domus-guided-partner-field input, .domus-guided-partner-field select, .domus-guided-partner-field textarea') || [];
+            const secondTenantCheckbox = form?.querySelector('#domus-add-second-tenant');
+            const submit = modalContext.modalEl.querySelector('[type="submit"]');
             const existingPartnersById = {};
-            (options.existingPartners || []).forEach(partner => {
+            existingPartners.forEach(partner => {
                 existingPartnersById[String(partner.id)] = partner;
             });
 
@@ -552,12 +566,16 @@
 
             form?.addEventListener('submit', function(e) {
                 e.preventDefault();
-                const selectedId = String(existingSelect?.value || '');
-                const selectedPartner = existingPartnersById[selectedId];
-
-                if (selectedPartner) {
+                if (submit.disabled || !isCurrentContext() || !Domus.Access.require('manageTenancies')) return;
+                const addSecondTenant = secondTenantCheckbox?.checked === true;
+                const advance = partner => {
+                    if (!modalContext.modalEl.isConnected || !isCurrentContext()) return;
                     modalContext.close();
-                    openGuidedTenancyStep(options.prefill, selectedPartner, options.steps, options.onFinished);
+                    onNext(partner, addSecondTenant);
+                };
+                const selectedPartner = existingPartnersById[String(existingSelect?.value || '')];
+                if (selectedPartner) {
+                    advance(selectedPartner);
                     return;
                 }
 
@@ -577,20 +595,25 @@
                     return;
                 }
 
+                submit.disabled = true;
+                if (secondTenantCheckbox) secondTenantCheckbox.disabled = true;
                 Domus.Api.createPartner(data)
                     .then(createdPartner => {
                         Domus.UI.showNotification(t('domus', '{entity} created.', { entity: t('domus', 'Partner') }), 'success');
-                        modalContext.close();
-                        openGuidedTenancyStep(options.prefill, createdPartner, options.steps, options.onFinished);
+                        advance(createdPartner);
                     })
-                    .catch(err => Domus.UI.showNotification(err.message, 'error'));
+                    .catch(err => Domus.UI.showNotification(err.message, 'error'))
+                    .finally(() => {
+                        submit.disabled = false;
+                        if (secondTenantCheckbox) secondTenantCheckbox.disabled = false;
+                    });
             });
         }
 
-        function openGuidedTenancyStep(prefill, partner, steps, onFinished) {
+        function openGuidedTenancyStep(prefill, partners, steps, onFinished) {
             const effectivePrefill = Object.assign({}, prefill, {
-                partnerName: partner?.name || prefill?.partnerName || '',
-                partnerIds: partner?.id ? [partner.id] : (prefill?.partnerIds || (prefill?.partnerId ? [prefill.partnerId] : []))
+                partnerName: partners.map(partner => partner.name).filter(Boolean).join(', '),
+                partnerIds: partners.map(partner => partner.id)
             });
             openTenancyCreateForm(
                 effectivePrefill,
@@ -602,11 +625,11 @@
                     renderList();
                 },
                 Domus.Api.createTenancy,
-                t('domus', 'Create tenancy'),
+                t('domus', 'Create {entity}', { entity: Domus.Role.getTenancyLabels().singular }),
                 null,
                 {
-                    wrapContent: content => Domus.UI.buildGuidedWorkflowLayout(steps, 1, content),
-                    lockPartnerIds: true,
+                    wrapContent: content => Domus.UI.buildGuidedWorkflowLayout(steps, steps.length - 1, content),
+                    lockPartnerIds: !Domus.Role.isBuildingMgmtView(),
                     size: 'large'
                 }
             );
@@ -616,8 +639,31 @@
             if (!Domus.Access.require('manageTenancies')) return;
             const partnerType = Domus.Role.isBuildingMgmtView() ? 'owner' : 'tenant';
             const partnerTypeLabel = Domus.Partners.getPartnerTypeLabel(partnerType);
-            const steps = getTenancyWorkflowSteps(partnerTypeLabel);
-            openGuidedPartnerStep(prefill, steps, partnerType, partnerTypeLabel, onFinished);
+            const isCurrentContext = captureAssignmentContext();
+            Promise.all([
+                Domus.Api.getPartners(partnerType),
+                partnerType === 'tenant' && prefill.unitId ? Domus.Api.getUnits() : Promise.resolve([])
+            ])
+                .then(([partners, units]) => {
+                    if (!isCurrentContext()) return;
+                    const unit = (units || []).find(unit => String(unit.id) === String(prefill.unitId));
+                    openGuidedPartnerStep({
+                        prefill,
+                        onFinished,
+                        isCurrentContext,
+                        partnerType,
+                        partnerTypeLabel,
+                        existingPartners: (partners || []).filter(partner => partner.partnerType === partnerType),
+                        newPartner: {
+                            partnerType,
+                            street: unit?.street || '',
+                            zip: unit?.zip || '',
+                            city: unit?.city || '',
+                            country: unit?.country || ''
+                        }
+                    });
+                })
+                .catch(err => Domus.UI.showNotification(err.message, 'error'));
         }
 
         function openCreateModal(prefill = {}, onCreated, submitFn = Domus.Api.createTenancy, title, successMessage, modalOptions = {}) {
@@ -633,7 +679,7 @@
         function getTenancyMasterdataStatus(tenancy) {
             const values = [tenancy.unitId, (tenancy.partnerIds || []).length || null, tenancy.startDate, tenancy.conditions];
             // An ongoing tenancy has no end date, so it is not a missing detail.
-            if (!Domus.Permission.hideTenancyFinancialFields()) {
+            if (!isOwnerAssignment(tenancy)) {
                 values.push(tenancy.baseRent, tenancy.serviceCharge, tenancy.deposit);
             }
             return { completed: values.filter(Domus.Utils.isValueFilled).length, total: values.length };
@@ -656,7 +702,9 @@
                     if (previewPartner && !(tenancy.partnerIds || []).some(partnerId => String(partnerId) === String(previewPartner.id))) {
                         throw new Error(t('domus', 'No tenancies are assigned to this renter.'));
                     }
-                    const tenancyLabels = previewPartner ? { singular: t('domus', 'Tenancy') } : Domus.Role.getTenancyLabels();
+                    const tenancyLabels = Domus.Role.getTenancyLabels(tenancy);
+                    if (previewPartner && isOwnerAssignment(tenancy)) throw new Error(t('domus', 'This tenancy is no longer available to you.'));
+                    const ownerAssignment = isOwnerAssignment(tenancy);
                     const canManageTenancies = !previewPartner && Domus.Role.hasCapability('manageTenancies');
                     const documentActionsEnabled = !previewPartner && Domus.Role.hasCapability('manageDocuments');
                     const menuActions = canManageTenancies ? [
@@ -678,7 +726,7 @@
                     ].filter(Boolean).join('');
                     const masterdataStatus = getTenancyMasterdataStatus(tenancy);
                     const masterdataIndicator = canManageTenancies
-                        ? Domus.UI.buildCompletionIndicator(t('domus', 'Tenancy details'), masterdataStatus.completed, masterdataStatus.total, {
+                        ? Domus.UI.buildCompletionIndicator(ownerAssignment ? tenancyLabels.singular : t('domus', 'Tenancy details'), masterdataStatus.completed, masterdataStatus.total, {
                             id: 'domus-tenancy-details'
                         }) : '';
                     const hero = Domus.UI.buildDetailHero({
@@ -691,7 +739,7 @@
                         status: masterdataIndicator
                     });
 
-                    const kpiTiles = '<div class="domus-kpi-tiles domus-kpi-tiles-tenancy-detail domus-panel-row domus-panel-row-thirds">' +
+                    const kpiTiles = ownerAssignment ? '' : '<div class="domus-kpi-tiles domus-kpi-tiles-tenancy-detail domus-panel-row domus-panel-row-thirds">' +
                         Domus.UI.buildTypedKpiTile('money', {
                             headline: t('domus', 'Base rent'),
                             value: tenancy.baseRent,
@@ -709,9 +757,9 @@
                         }) +
                         '</div>';
                     const conditionsPanel = '<div class="domus-panel domus-tenancy-conditions-panel">' +
-                        Domus.UI.buildSectionHeader(t('domus', 'Conditions')) +
+                        Domus.UI.buildSectionHeader(ownerAssignment ? t('domus', 'Notes') : t('domus', 'Conditions')) +
                         '<div class="domus-panel-body">' +
-                        '<div class="domus-tenancy-conditions-copy">' + Domus.Utils.escapeHtml(tenancy.conditions || t('domus', 'No conditions provided.')) + '</div>' +
+                        '<div class="domus-tenancy-conditions-copy">' + Domus.Utils.escapeHtml(tenancy.conditions || (ownerAssignment ? '—' : t('domus', 'No conditions provided.'))) + '</div>' +
                         '</div>' +
                         '</div>';
 
@@ -720,7 +768,7 @@
                         title: t('domus', 'Add {entity}', { entity: t('domus', 'Document') }),
                         iconClass: 'domus-icon-add'
                     } : null);
-                    const partnersHeader = Domus.UI.buildSectionHeader(previewPartner ? t('domus', 'My details') : t('domus', 'Tenant'));
+                    const partnersHeader = Domus.UI.buildSectionHeader(previewPartner ? t('domus', 'My details') : ownerAssignment ? t('domus', 'Owners') : t('domus', 'Tenant'));
                     const tenantPanel = '<div class="domus-panel domus-tenancy-tenant-panel">' + partnersHeader + '<div class="domus-panel-body">' +
                         (renterPayload ? renderRenterContacts(renterPayload, Boolean(options.previewPartner)) : previewPartner ? renderRenterContact(previewPartner) : Domus.Partners.renderInline(tenancy.partners || [], { linkNameToDetail: true, includeTypeColumn: false, includeEmailColumn: false, showHeader: false })) + '</div></div>';
                     const documentsPanel = '<div class="domus-panel">' + documentsHeader + '<div class="domus-panel-body">' +
@@ -745,14 +793,14 @@
                         hero +
                         (canManageTenancies ? '<div class="domus-tenancy-direct-actions">' +
                         Domus.UI.buildQuickActionCard({
-                            iconClass: 'domus-icon-edit', title: t('domus', 'Edit tenancy'),
+                            iconClass: 'domus-icon-edit', title: t('domus', 'Edit {entity}', { entity: tenancyLabels.singular }),
                             permission: 'manageTenancies', id: 'domus-tenancy-edit', compact: true
                         }) +
-                        Domus.UI.buildQuickActionCard({
+                        (!ownerAssignment ? Domus.UI.buildQuickActionCard({
                             iconClass: 'domus-icon-cycle', title: t('domus', 'Change conditions from date…'),
                             id: 'domus-tenancy-change', compact: true
-                        }) +
-                        (String(tenancy.status).toLowerCase() === 'active' ? Domus.UI.buildQuickActionCard({
+                        }) : '') +
+                        (!ownerAssignment && String(tenancy.status).toLowerCase() === 'active' ? Domus.UI.buildQuickActionCard({
                             iconClass: 'domus-icon-calculator', title: t('domus', 'Calculate rent increase'),
                             permission: 'manageTenancies', id: 'domus-tenancy-rent-increase', compact: true
                         }) : '') +
@@ -792,7 +840,7 @@
             });
             document.getElementById('domus-tenancy-delete')?.addEventListener('click', () => {
                 Domus.UI.confirmAction({
-                    message: t('domus', 'Delete {entity}?', { entity: Domus.Role.getTenancyLabels().singular }),
+                    message: t('domus', 'Delete {entity}?', { entity: Domus.Role.getTenancyLabels(tenancy).singular }),
                     confirmLabel: t('domus', 'Delete')
                 }).then(confirmed => {
                     if (!confirmed) {
@@ -814,7 +862,7 @@
                                     }
                                 }
                             }
-                            Domus.UI.showNotification(t('domus', '{entity} deleted.', { entity: Domus.Role.getTenancyLabels().singular }), 'success');
+                            Domus.UI.showNotification(t('domus', '{entity} deleted.', { entity: Domus.Role.getTenancyLabels(tenancy).singular }), 'success');
                             Domus.Router.back('tenancies');
                         })
                         .catch(err => Domus.UI.showNotification(err.message, 'error'));
@@ -845,7 +893,33 @@
                 });
                 return;
             }
-            modalContext.protectChanges();
+            const partnerSearch = form?.querySelector('.domus-tenancy-partner-search');
+            if (partnerSearch) {
+                const partnerList = form.querySelector('.domus-tenancy-partners');
+                const emptyMessage = partnerList.querySelector('[role="status"]');
+                const noMatches = t('domus', 'No matching contacts.');
+                const normalize = Domus.Utils.normalizeSearchValue;
+                const partners = Array.from(partnerList.querySelectorAll('.domus-tenancy-partner'), row => ({
+                    row,
+                    name: normalize(row.textContent)
+                }));
+                const filterPartners = () => {
+                    const query = normalize(partnerSearch.value);
+                    let hasMatches = false;
+                    partners.forEach(({ row, name }) => {
+                        row.hidden = !name.includes(query);
+                        hasMatches = hasMatches || !row.hidden;
+                    });
+                    emptyMessage.textContent = hasMatches ? '' : noMatches;
+                    partnerList.scrollTop = 0;
+                };
+                partnerSearch.addEventListener('input', filterPartners);
+                partnerSearch.addEventListener('keydown', event => {
+                    if (event.key === 'Enter' && !event.isComposing) event.preventDefault();
+                });
+                filterPartners();
+            }
+            modalContext.protectChanges(() => Domus.UI.getFormState(modalContext.modalEl, '.domus-tenancy-partner-search'));
             cancel?.addEventListener('click', modalContext.requestClose);
             form?.addEventListener('submit', function(e) {
                 e.preventDefault();
@@ -886,18 +960,28 @@
                     Domus.UI.showNotification(message, 'error');
                     return;
                 }
-                onSubmit(data);
+                if (form.dataset.saving === 'true' || (options.isCurrentContext && !options.isCurrentContext()) || !Domus.Access.require('manageTenancies')) return;
+                form.dataset.saving = 'true';
+                const submit = form.querySelector('[type="submit"]');
+                if (submit) submit.disabled = true;
+                Promise.resolve().then(() => onSubmit(data)).finally(() => {
+                    form.dataset.saving = 'false';
+                    if (submit) submit.disabled = false;
+                });
             });
         }
 
         function openTenancyModal(id, tenancy, mode = 'edit') {
+            const isCurrentContext = captureAssignmentContext();
             if (!Domus.Access.can('manageTenancies')) mode = 'view';
-            const partnerTypeFilter = Domus.Role.isBuildingMgmtView() ? 'owner' : 'tenant';
+            const ownerForm = isOwnerAssignment(tenancy);
+            const partnerTypeFilter = ownerForm ? 'owner' : 'tenant';
             Promise.all([
                 Domus.Api.getUnits(),
                 Domus.Api.getPartners(partnerTypeFilter)
             ])
                 .then(([units, partners]) => {
+                    if (!isCurrentContext()) return;
                     const unitOptions = (units || []).map(u => ({
                         value: u.id,
                         label: u.label || `${t('domus', 'Unit')} #${u.id}`
@@ -919,24 +1003,26 @@
                     }
 
                     modal = Domus.UI.openModal({
-                        title: mode === 'view' ? t('domus', 'Tenancy details') : t('domus', 'Edit {entity}', { entity: Domus.Role.getTenancyLabels().singular }),
-                        description: mode === 'edit' ? t('domus', 'Updates this tenancy directly. No new tenancy period is created.') : undefined,
-                        content: buildTenancyForm(unitOptions, partnerOptions, tenancy, { mode, hideFinancialFields: Domus.Permission.hideTenancyFinancialFields() }),
+                        title: mode === 'view' ? (isOwnerAssignment(tenancy) ? Domus.Role.getTenancyLabels(tenancy).singular : t('domus', 'Tenancy details')) : t('domus', 'Edit {entity}', { entity: Domus.Role.getTenancyLabels(tenancy).singular }),
+                        description: mode === 'edit' && !isOwnerAssignment(tenancy) ? t('domus', 'Updates this tenancy directly. No new tenancy period is created.') : undefined,
+                        content: buildTenancyForm(unitOptions, partnerOptions, tenancy, { mode, hideFinancialFields: ownerForm }),
                         headerActions
                     });
                     bindTenancyForm(modal, data => Domus.Api.updateTenancy(id, data)
                         .then(() => {
-                            Domus.UI.showNotification(t('domus', '{entity} updated.', { entity: Domus.Role.getTenancyLabels().singular }), 'success');
+                            Domus.UI.showNotification(t('domus', '{entity} updated.', { entity: Domus.Role.getTenancyLabels(tenancy).singular }), 'success');
                             modal.close();
                             renderDetail(id);
                         })
                         .catch(err => Domus.UI.showNotification(err.message, 'error')),
-                    { mode, requireFinancialFields: !Domus.Permission.hideTenancyFinancialFields() });
+                    { mode, isCurrentContext,
+                        requireFinancialFields: !ownerForm });
                 })
                 .catch(err => Domus.UI.showNotification(err.message, 'error'));
         }
 
         function openRentIncreaseModal(tenancy) {
+            if (isOwnerAssignment(tenancy)) return;
             if (!Domus.Access.require('manageTenancies')) return;
             if (!Domus.Role.hasCapability('manageTenancies') || String(tenancy.status).toLowerCase() !== 'active') return;
             const escape = Domus.Utils.escapeHtml;
@@ -1405,6 +1491,7 @@
         }
 
         function openChangeConditionsModal(tenancy, effectiveDate = null) {
+            if (isOwnerAssignment(tenancy)) return;
             if (!Domus.Access.require('manageTenancies')) return;
             const today = new Date().toISOString().split('T')[0];
             const prefill = Object.assign({}, tenancy, { startDate: effectiveDate || today, endDate: '' });
@@ -1471,12 +1558,15 @@
 
             const selectedPartnerLabel = partnerOptions.filter(opt => partnerIds.includes(String(opt.value))).map(opt => opt.label).join(', ') || tn.partnerName || '';
             const lockedPartnerInputs = partnerIds.map(partnerId => '<input type="hidden" name="partnerIds" value="' + Domus.Utils.escapeHtml(partnerId) + '">').join('');
+            const partnerLabel = hideFinancialFields ? t('domus', 'Owners') : t('domus', 'Partners');
+            const searchLabel = Domus.Utils.escapeHtml(t('domus', 'Search contacts'));
             const partnerSelect = (isView || lockPartnerIds)
                 ? renderDisplay(selectedPartnerLabel) + lockedPartnerInputs
-                : '<div class="domus-tenancy-partners" role="group" aria-label="' + Domus.Utils.escapeHtml(t('domus', 'Partners')) + '">' +
+                : '<input class="domus-tenancy-partner-search" type="search" autocomplete="off" aria-label="' + searchLabel + '" placeholder="' + searchLabel + '">' +
+                '<div class="domus-tenancy-partners" role="group" aria-label="' + Domus.Utils.escapeHtml(partnerLabel) + '">' +
                 partnerOptions.slice().sort((a, b) => Number(partnerIds.includes(String(b.value))) - Number(partnerIds.includes(String(a.value))))
                     .map(opt => '<label class="domus-tenancy-partner"><input type="checkbox" name="partnerIds" value="' + Domus.Utils.escapeHtml(opt.value) + '"' + (partnerIds.includes(String(opt.value)) ? ' checked' : '') + '><span>' + Domus.Utils.escapeHtml(opt.label) + '</span></label>').join('') +
-                '</div>';
+                '<p class="domus-tenancy-partner-status" role="status"></p></div>';
 
             const hiddenFields = [];
             const rows = [];
@@ -1492,7 +1582,7 @@
             if (hidePartnerField) {
                 hiddenFields.push(lockedPartnerInputs);
             } else {
-                rows.push(Domus.UI.buildFormRow({ label: t('domus', 'Partners'), required: !isView, content: partnerSelect }));
+                rows.push(Domus.UI.buildFormRow({ label: partnerLabel, required: !isView, content: partnerSelect }));
             }
 
             rows.push(
@@ -1509,7 +1599,7 @@
             }
 
             rows.push(
-                inputField('conditions', t('domus', 'Conditions'), tn.conditions || '', { isTextarea: true, fullWidth: true, rows: options.conditionsRows })
+                inputField('conditions', hideFinancialFields ? t('domus', 'Notes') : t('domus', 'Conditions'), tn.conditions || '', { isTextarea: true, fullWidth: true, rows: options.conditionsRows })
             );
 
             const actions = isView
@@ -1528,7 +1618,7 @@
                 '</div>';
         }
 
-        return { renderList, renderDetail, renderRenterPreview, renderRenter, renderCorrectionReview, renderInline, openCreateModal };
+        return { isOwnerAssignment, filterForView, renderList, renderDetail, renderRenterPreview, renderRenter, renderCorrectionReview, renderInline, openCreateModal };
     })();
 
     /**

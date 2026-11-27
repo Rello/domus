@@ -20,7 +20,10 @@ class BookingYearMapper extends TeamScopedMapper {
      * The UPDATE must precede closure reads so concurrent callers cannot both
      * observe an absent closure. Reopening uses the same lock.
      */
-    public function withScopeLock(?int $propertyId, ?int $unitId, string $userId, callable $operation): mixed {
+    public function withScopeLock(?int $propertyId, ?int $unitId, string $userId, callable $operation, ?int $unitPropertyId = null): mixed {
+        if ($unitId !== null && $unitPropertyId !== null) {
+            return $this->withFinancialLocks([$unitPropertyId], [$unitId], $userId, $operation);
+        }
         $this->db->beginTransaction();
         try {
             $qb = $this->db->getQueryBuilder();

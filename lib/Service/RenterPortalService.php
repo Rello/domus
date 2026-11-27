@@ -31,6 +31,7 @@ class RenterPortalService {
     private function tenancyRow(string $teamId, int $tenancyId): array {
         if ($this->scopePolicy !== null && !$this->scopePolicy->allowsTeam($teamId)) $this->denied();
         $row = $this->mapper->rows('domus_tenancies', ['team_id' => $teamId, 'id' => $tenancyId])[0] ?? null;
+        if ($row && (($row['assignment_type'] ?? 'tenancy') !== 'tenancy')) $this->denied();
         if ($row === null || !$this->mapper->rows('domus_units', ['team_id' => $teamId, 'id' => (int)$row['unit_id']])) $this->denied();
         return $row;
     }

@@ -246,3 +246,40 @@ foreach (['fresh' => false, '1.2 populated' => true] as $label => $populated) {
     }
     echo "PASS $label: complete data migration, default repair" . ($populated ? ", account conversion, cleanup, rollback and retry" : '') . "\n";
 }
+
+// Assignment migration: actual DBAL schema/SQL, without a live Nextcloud database.
+$newRental = new \OCA\Domus\Db\Tenancy();
+$newRental->setAssignmentType('tenancy');
+$assert(isset($newRental->getUpdatedFields()['assignmentType']), 'Rental type must be included in the INSERT by Nextcloud');
+$legacyRental = \OCA\Domus\Db\Tenancy::fromRow(['assignment_type' => null]);
+$assert($legacyRental->isRental() && $legacyRental->jsonSerialize()['assignmentType'] === 'tenancy', 'Rental with missing type must stay visible');
+
+$assignmentMigration = \OCA\Domus\Migration\Version1004Date20261115000000::class;
+foreach ([false, true] as $populated) {
+    $before = clone $final;
+    $after = clone $before;
+    $apply($assignmentMigration, $after);
+    $assert($after->getTable('domus_bookings')->hasColumn('allocation_snapshot') && $after->getTable('domus_bookings')->hasColumn('allocation_reversal'), 'Allocation snapshot columns missing');
+    $assert(!$after->hasTable('domus_alloc_statements'), 'Unexpected statement history table');
+    $retry = clone $after;
+    $apply($assignmentMigration, $retry);
+    $assert($comparator->compareSchemas($after, $retry)->toSql($platform) === [], 'Assignment schema retry changed columns');
+    $connection = \Doctrine\DBAL\DriverManager::getConnection(['driver' => 'pdo_sqlite', 'memory' => true]);
+    foreach ($before->toSql($platform) as $sql) $connection->executeStatement($sql);
+    if ($populated) {
+        $connection->insert('domus_tenancies', ['id' => 900, 'user_id' => 'fixture', 'unit_id' => 901, 'start_date' => '2026-01-01', 'base_rent' => '0', 'created_at' => 1, 'updated_at' => 1]);
+        $connection->insert('domus_partners', ['id' => 902, 'user_id' => 'fixture', 'name' => 'Tenant fixture', 'partner_type' => 'tenant', 'created_at' => 1, 'updated_at' => 1]);
+        $connection->insert('domus_partner_rel', ['id' => 903, 'user_id' => 'fixture', 'type' => 'tenancy', 'relation_id' => 900, 'partner_id' => 902]);
+    }
+    foreach ($comparator->compareSchemas($before, $after)->toSql($platform) as $sql) $connection->executeStatement($sql);
+    $snapshot = $connection->fetchAllAssociative('SELECT * FROM domus_tenancies');
+    if ($populated) {
+        $assert($snapshot[0]['assignment_type'] === 'tenancy', 'Existing rental default missing');
+        $assert((int)$snapshot[0]['id'] === 900 && $snapshot[0]['base_rent'] === '0', 'Assignment migration changed business data');
+    }
+    $connection->insert('domus_tenancies', ['id' => 904, 'user_id' => 'fixture', 'unit_id' => 901, 'assignment_type' => 'ownership', 'start_date' => '2026-01-01', 'base_rent' => '0', 'created_at' => 1, 'updated_at' => 1]);
+    $assert($connection->fetchOne('SELECT assignment_type FROM domus_tenancies WHERE id = 904') === 'ownership', 'Explicit owner assignment lost');
+    $connection->delete('domus_tenancies', ['id' => 904]);
+    $assert($connection->fetchAllAssociative('SELECT * FROM domus_tenancies') === $snapshot, 'Assignment data retry changed rows');
+    echo 'PASS assignment schema/data/retry: ' . ($populated ? 'legacy upgrade' : 'fresh installation') . "\n";
+}

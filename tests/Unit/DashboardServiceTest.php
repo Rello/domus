@@ -28,7 +28,7 @@ class DashboardServiceTest extends TestCase {
         $tenancies = [];
         foreach ([1, 2] as $unitId) {
             foreach (['active', 'future', 'historical'] as $status) {
-                $tenancy = new Tenancy(); $tenancy->setUnitId($unitId); $tenancy->setStatus($status); $tenancy->setBaseRent('1000');
+                $tenancy = new Tenancy(); $tenancy->setUnitId($unitId); $tenancy->setStatus($status); $tenancy->setBaseRent($unitId === 2 ? '0' : '1000'); $tenancy->setAssignmentType($unitId === 2 ? 'ownership' : 'tenancy');
                 $partner = new Partner(); $partner->setPartnerType($unitId === 2 ? 'owner' : 'tenant'); $tenancy->setPartners([$partner]);
                 $tenancies[] = $tenancy;
             }
@@ -55,11 +55,39 @@ class DashboardServiceTest extends TestCase {
         self::assertCount(2, $summary['openTasks']);
         self::assertSame(date('Y-m-d', $reminder), $summary['openTasks'][1]['dueDate']);
         self::assertSame($reminder, $summary['nextTaskReminder']);
-        self::assertSame($empty ? '0.00' : '1000.00', $summary['monthlyBaseRentSum']);
+        self::assertSame($empty || $role === 'buildingMgmt' ? '0.00' : '1000.00', $summary['monthlyBaseRentSum']);
         self::assertSame($empty ? 0 : 1, $summary['tenancyCount']);
         self::assertSame($expectedBookings, $summary['bookingCount']);
         if ($empty) { self::assertNull($summary['overallRentability']); }
         else { self::assertEqualsWithDelta($expectedRentability, $summary['overallRentability'], 0.00001); }
+    }
+
+    public function testManagementTotalsRemainStableAcrossFinalizationAndReversal(): void {
+        $deps = [];
+        foreach ((new \ReflectionClass(DashboardService::class))->getConstructor()->getParameters() as $parameter) $deps[$parameter->getName()] = $this->createMock($parameter->getType()->getName());
+        $deps['permissionService']->method('isBuildingManagement')->willReturn(true);
+        $property = new Property(); $property->setId(10);
+        $unit = new Unit(); $unit->setId(2); $unit->setPropertyId(10); $unit->setTotalCosts(1000);
+        $deps['propertyMapper']->method('findByUser')->willReturn([$property]);
+        $deps['unitMapper']->method('findByUser')->willReturn([$unit]);
+        $deps['accountService']->method('resolveTopAccountNumber')->willReturnArgument(0);
+        $source = new Booking(); $source->setId(1); $source->setPropertyId(10); $source->setAmount(100); $source->setAccount(2100); $source->setStatus('draft');
+        $direct = new Booking(); $direct->setId(2); $direct->setPropertyId(10); $direct->setUnitId(2); $direct->setAmount(5); $direct->setAccount(2100);
+        $rows = [$source, $direct];
+        $deps['bookingMapper']->method('findByUser')->willReturnCallback(static function () use (&$rows) { return $rows; });
+        $service = new DashboardService(...array_values($deps));
+        $before = $service->getSummary('alice', 2026, 'buildingMgmt');
+        self::assertSame('105.00', $before['annualResult']); self::assertSame(2, $before['bookingCount']);
+        $generated = clone $source; $generated->setId(3); $generated->setUnitId(2); $generated->setSourcePropertyBookingId(1); $generated->setAmount(20); $generated->setStatus('locked');
+        $source->setStatus('distributed'); $rows[] = $generated;
+        $finalized = $service->getSummary('alice', 2026, 'buildingMgmt');
+        $reversal = clone $generated; $reversal->setId(4); $reversal->setAmount(-20); $rows[] = $reversal; $source->setStatus('locked');
+        $reversed = $service->getSummary('alice', 2026, 'buildingMgmt');
+        foreach ([$finalized, $reversed] as $summary) {
+            foreach (['annualResult', 'bookingCount', 'overallRentability'] as $field) self::assertSame($before[$field], $summary[$field], $field);
+        }
+        // The input ledger remains intact for unit-specific calculations.
+        self::assertSame(20.0, (float)$generated->getAmount()); self::assertSame(-20.0, (float)$reversal->getAmount());
     }
 
     public static function scopes(): array {

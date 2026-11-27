@@ -37,6 +37,7 @@ class TransferQuery {
     private int $lastId = 100;
     public function __construct(private TransferDatabase $db) {}
     public function createFunction(string $function): string { return $function; }
+    public function getColumnName(string $column): string { return '"' . $column . '"'; }
     public function select(...$columns): self { $this->columns = $columns; return $this; }
     public function selectAlias(string $expression, string $alias): self { $this->columns[] = $expression; return $this; }
     public function from(string $table): self { $this->table = $table; return $this; }

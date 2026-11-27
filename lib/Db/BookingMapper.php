@@ -92,6 +92,7 @@ class BookingMapper extends TeamScopedMapper {
             $qb->andWhere($qb->expr()->eq('unit_id', $qb->createNamedParameter($unitId, $qb::PARAM_INT)));
         }
 
+        if ($unitId === null) $qb->andWhere($qb->expr()->isNull('source_property_booking_id'));
         return $qb->executeQuery()->fetchAll();
     }
 
@@ -120,6 +121,7 @@ class BookingMapper extends TeamScopedMapper {
             $qb->andWhere($qb->expr()->eq($groupColumn, $qb->createNamedParameter($groupId, $qb::PARAM_INT)));
         }
 
+        if ($groupBy !== 'unit') $qb->andWhere($qb->expr()->isNull('source_property_booking_id'));
         return $qb->executeQuery()->fetchAll();
     }
 
@@ -155,6 +157,7 @@ class BookingMapper extends TeamScopedMapper {
             $qb->andWhere($qb->expr()->eq('unit_id', $qb->createNamedParameter($unitId, $qb::PARAM_INT)));
         }
 
+        if ($unitId === null) $qb->andWhere($qb->expr()->isNull('source_property_booking_id'));
         return $qb->executeQuery()->fetchAll();
     }
 

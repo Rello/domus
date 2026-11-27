@@ -97,6 +97,7 @@
         }
 
         function buildOccupancyBadge(value) {
+            if (Domus.Role.isBuildingMgmtView()) return '';
             const normalized = String(value || '').toLowerCase();
             if (normalized === 'occupied') {
                 return '<span class="domus-badge domus-badge-occupied">' + Domus.Utils.escapeHtml(t('domus', 'Occupied')) + '</span>';
@@ -173,6 +174,7 @@
                 }
             ];
 
+            if (Domus.Role.isBuildingMgmtView()) stats.splice(1);
             return {
                 className: 'domus-unit-overview-card',
                 imageHtml: Domus.UI.buildEntityImage('unit', unit, {
@@ -1303,6 +1305,7 @@
                     modal.close();
                     selectStatisticsYear(unitId, String(selectedYear), {
                         showLinkAction: Domus.Role.hasCapability('manageDocuments'),
+                        provisionalMap,
                         focusBookings: true
                     });
                 });
@@ -1400,7 +1403,7 @@
             return [
                 {label: t('domus', 'Create unit')},
                 {label: t('domus', 'Create {partnerType}', {partnerType: partnerTypeLabel})},
-                {label: t('domus', 'Create tenancy')}
+                {label: t('domus', 'Create {entity}', { entity: Domus.Role.getTenancyLabels().singular })}
             ];
         }
 
@@ -1492,7 +1495,7 @@
                     finalizeGuidedUnitWorkflow(unit, onFinished, created);
                 },
                 Domus.Api.createTenancy,
-                t('domus', 'Create tenancy'),
+                t('domus', 'Create {entity}', { entity: Domus.Role.getTenancyLabels().singular }),
                 null,
                 {
                     useGuidedWorkflow: false,
@@ -1571,6 +1574,33 @@
             return value === undefined || value === null || value === '' ? null : value;
         }
 
+        function renderPreviousYearCopyAction(body, unitId, year, hasBookings) {
+            const label = t('domus', 'Copy bookings from {year}', {year: Number(year) - 1});
+            const id = 'domus-copy-previous-year-bookings';
+            const openCopy = () => Domus.Bookings.openPreviousYearCopy(unitId, Number(year), () => refreshDetail(unitId));
+            if (hasBookings) {
+                const menu = document.getElementById('domus-unit-action-menu');
+                const menuPanel = menu?.querySelector('.domus-action-menu-panel');
+                if (!menuPanel) return;
+                menuPanel.insertAdjacentHTML('beforeend', Domus.UI.buildIconLabelButton('domus-icon-booking', label, {
+                    id, className: 'domus-action-menu-item'
+                }));
+                Domus.UI.bindActionMenus();
+                document.getElementById(id).addEventListener('click', () => {
+                    menu.querySelector('.domus-action-menu-toggle')?.focus();
+                    openCopy();
+                });
+                return;
+            }
+
+            const emptyState = body.querySelector('.domus-empty-state');
+            if (!emptyState) return;
+            emptyState.innerHTML = Domus.UI.buildIconLabelButton('domus-icon-booking', label, {
+                id, className: 'domus-empty-state-action'
+            });
+            emptyState.querySelector('button').addEventListener('click', openCopy);
+        }
+
         function renderUnitBookingsByYear(unitId, year, options = {}) {
             const panel = document.getElementById('domus-unit-bookings-panel');
             const body = document.getElementById('domus-unit-bookings-body');
@@ -1579,16 +1609,22 @@
             }
             const wasHidden = panel.hasAttribute('hidden');
             panel.removeAttribute('hidden');
+            document.getElementById('domus-copy-previous-year-bookings')?.remove();
             body.innerHTML = '<div class="muted">' + Domus.Utils.escapeHtml(t('domus', 'Loading bookings…')) + '</div>';
+            const loading = body.firstElementChild;
+            const isCurrent = () => loading.isConnected && String(Domus.state.selectedUnitId) === String(unitId)
+                && selectedYears.get(yearContextKey(unitId)) === String(year);
             Domus.Api.getBookings({unitId, year})
                 .then(bookings => {
-                    if (!body.isConnected || String(Domus.state.selectedUnitId) !== String(unitId)
-                        || selectedYears.get(yearContextKey(unitId)) !== String(year)) return;
+                    if (!isCurrent()) return;
                     body.innerHTML = Domus.Bookings.renderInline(bookings || [], {
                         inlineKey: 'unit-' + unitId + '-year-' + year,
                         refreshView: 'unitDetail',
                         refreshId: unitId
                     });
+                    if (Number(year) > 1 && options.provisionalMap?.[year] !== false && Domus.Access.can('editBookings')) {
+                        renderPreviousYearCopyAction(body, unitId, year, Boolean(bookings?.length));
+                    }
                     Domus.UI.bindRowNavigation();
                     Domus.Bookings.bindInlineTables();
                     if (options.focusBookings) {
@@ -1603,7 +1639,9 @@
                     }
                 })
                 .catch(err => {
-                    body.innerHTML = '<div class="muted">' + Domus.Utils.escapeHtml(err.message || '') + '</div>';
+                    if (isCurrent()) {
+                        body.innerHTML = '<div class="muted">' + Domus.Utils.escapeHtml(err.message || '') + '</div>';
+                    }
                 });
         }
 
@@ -1734,7 +1772,7 @@
             const showPartners = isLandlord;
             const showRentabilityPanels = !isBuildingManagement;
             const filteredDistributions = Domus.Distributions.filterList(distributions, {excludeSystemDefaults: true});
-            const allTenancies = (unit.activeTenancies || []).concat(unit.futureTenancies || [], unit.historicTenancies || []);
+            const allTenancies = Domus.Tenancies.filterForView((unit.activeTenancies || []).concat(unit.futureTenancies || [], unit.historicTenancies || [], unit.ownerAssignments || []));
             const currentTenancy = unit.currentTenancy !== undefined
                 ? unit.currentTenancy : (unit.activeTenancies || [])[0] ?? null;
             const currentTenantPrimaryPartner = (currentTenancy?.partners || [])
@@ -1803,7 +1841,7 @@
             });
             const roleMenuActions = isBuildingManagement
                 ? [
-                    canManageDistributions ? Domus.UI.buildIconLabelButton('domus-icon-document', t('domus', 'Distribution Report'), {
+                    canManageDistributions ? Domus.UI.buildIconLabelButton('domus-icon-document', t('domus', 'Allocation report'), {
                         id: 'domus-unit-distribution-report',
                         className: 'domus-action-menu-item'
                     }) : ''
@@ -1832,7 +1870,7 @@
                             permission: 'managePortfolio', id: 'domus-add-unit-distribution',
                             className: 'domus-action-menu-item'
                         }) : '',
-                        canManageDistributions ? Domus.UI.buildIconLabelButton('domus-icon-document', t('domus', 'Distribution Report'), {
+                        canManageDistributions ? Domus.UI.buildIconLabelButton('domus-icon-document', t('domus', 'Allocation report'), {
                             id: 'domus-unit-distribution-report',
                             className: 'domus-action-menu-item'
                         }) : '',
@@ -1855,10 +1893,10 @@
                     permission: 'managePortfolio', id: 'domus-unit-move',
                     className: 'domus-action-menu-item'
                 }) : '',
-                !Domus.state.managementContext?.activeTeamId ? Domus.UI.buildIconLabelButton('domus-icon-document', t('domus', 'Export data'), {
+                Domus.UI.buildIconLabelButton('domus-icon-document', t('domus', 'Export data'), {
                     id: 'domus-unit-export',
                     className: 'domus-action-menu-item'
-                }) : '',
+                }),
                 Domus.UI.buildIconLabelButton('domus-icon-delete', t('domus', 'Delete'), {permission: 'deleteRecords',
                     id: 'domus-unit-delete',
                     className: 'domus-action-menu-item'
@@ -1868,6 +1906,7 @@
                 })
             ]).filter(Boolean);
             const actionMenu = Domus.UI.buildActionMenu(menuActions, {
+                id: 'domus-unit-action-menu',
                 label: t('domus', 'More actions'),
                 ariaLabel: t('domus', 'More actions')
             });
@@ -1886,7 +1925,7 @@
                 addressLine ? Domus.UI.buildHeroMetaLine('domus-icon-location', addressLine) : '',
                 unitInlineMeta
             ].filter(Boolean).join('');
-            const occupancyBadge = buildOccupancyBadge(getUnitOccupancyStatus(unit));
+            const occupancyBadge = isBuildingManagement ? '' : buildOccupancyBadge(getUnitOccupancyStatus(unit));
 
             const hero = Domus.UI.buildDetailHero({
                 indicator: '<div class="domus-hero-indicator domus-hero-image-card">' +
@@ -1936,7 +1975,10 @@
                 iconClass: 'domus-icon-confirm-year'
             };
             const bindStatisticInteractions = () => {
-                bindStatisticsBookingRows(id, {showLinkAction: documentActionsEnabled});
+                bindStatisticsBookingRows(id, {
+                    showLinkAction: documentActionsEnabled,
+                    provisionalMap: Domus.Utils.collectProvisionalMap(statistics)
+                });
                 bindProvisionalYearStatusBadges(id, statistics);
                 bindStatisticsHelpInteractions();
             };
@@ -2267,6 +2309,7 @@
         }
 
         function bindUnitSectionActions(target, detail) {
+            document.getElementById('domus-copy-previous-year-bookings')?.remove();
             const {id, unit, statistics, useKpiLayout, canManageDistributions, filteredDistributions,
                 bindStatisticInteractions, detailDocumentsContainerId, openUnitDocumentCreateModal} = detail;
             if (target === 'overview') {
@@ -2561,7 +2604,7 @@
                 Domus.Distributions.openCreateUnitValueModal(unit, () => refreshDetail(id));
             });
             document.getElementById('domus-unit-distribution-report')?.addEventListener('click', () => {
-                Domus.DistributionReports.openModal({
+                Domus.AllocationReports.openModal({
                     propertyId: unit?.propertyId,
                     unitId: id,
                     year: Domus.state.currentYear
@@ -2877,7 +2920,7 @@
                 exportHint.appendChild(document.createTextNode(' '));
                 exportHint.appendChild(exportLink);
             }
-            if (!Domus.state.managementContext?.activeTeamId) content.appendChild(exportHint);
+            content.appendChild(exportHint);
 
             const form = document.createElement('form');
             form.className = 'domus-form';

@@ -100,16 +100,26 @@ return [
         ['name' => 'Tenancy#update', 'url' => 'api/tenancies/{id}', 'verb' => 'PUT'],
         ['name' => 'Tenancy#destroy', 'url' => 'api/tenancies/{id}', 'verb' => 'DELETE'],
 
+        // Immutable property allocation lifecycle
+        ['name' => 'Allocation#preview', 'url' => 'api/bookings/{id}/distribution/preview', 'verb' => 'GET'],
+        ['name' => 'Allocation#finalize', 'url' => 'api/bookings/{id}/distribution/finalize', 'verb' => 'POST'],
+        ['name' => 'Allocation#reverse', 'url' => 'api/bookings/{id}/distribution/reverse', 'verb' => 'POST'],
+
         // Booking
         ['name' => 'BookingAssignmentPreview#create', 'url' => '/api/units/{unitId}/booking-assignment-preview', 'verb' => 'POST'],
         ['name' => 'BookingAssignmentPreview#show', 'url' => '/api/units/{unitId}/booking-assignment-preview/{taskId}', 'verb' => 'GET'],
         ['name' => 'BookingAssignmentPreview#discard', 'url' => '/api/units/{unitId}/booking-assignment-preview/{taskId}', 'verb' => 'DELETE'],
         ['name' => 'Booking#index', 'url' => 'api/bookings', 'verb' => 'GET'],
+        ['name' => 'Booking#previewPreviousYear', 'url' => 'api/units/{unitId}/booking-copy/{year}', 'verb' => 'GET'],
+        ['name' => 'Booking#copyPreviousYear', 'url' => 'api/units/{unitId}/booking-copy/{year}', 'verb' => 'POST'],
         ['name' => 'Booking#show', 'url' => 'api/bookings/{id}', 'verb' => 'GET'],
         ['name' => 'Booking#create', 'url' => 'api/bookings', 'verb' => 'POST'],
         ['name' => 'Booking#update', 'url' => 'api/bookings/{id}', 'verb' => 'PUT'],
         ['name' => 'Booking#destroy', 'url' => 'api/bookings/{id}', 'verb' => 'DELETE'],
         ['name' => 'Distribution#updateForProperty', 'url' => 'api/properties/{propertyId}/distributions/{distributionId}', 'verb' => 'PUT'],
+        ['name' => 'AllocationReport#show', 'url' => 'api/allocation-reports', 'verb' => 'GET'],
+        ['name' => 'AllocationReport#export', 'url' => 'api/allocation-reports/export', 'verb' => 'GET'],
+        ['name' => 'AllocationReport#documents', 'url' => 'api/allocation-reports/documents', 'verb' => 'POST'],
         ['name' => 'Distribution#report', 'url' => 'api/distribution-report', 'verb' => 'GET'],
 
         // Documents: the literal content route must precede the two-parameter listing route.
