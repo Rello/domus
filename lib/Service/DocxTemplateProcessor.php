@@ -10,7 +10,7 @@ use OCP\IL10N;
 /** Replaces scalar fields without rebuilding the document's layout or media. */
 class DocxTemplateProcessor {
     public const VARIABLES = ['documentDate', 'recipientName', 'recipientStreet', 'recipientPostalCode',
-        'recipientCity', 'reportYear', 'unitStreet', 'prepaymentAmount', 'utilityCostAmount',
+        'recipientCity', 'reportYear', 'unitStreet', 'prepaymentAmount', 'prepaymentBreakdown', 'utilityCostAmount',
         'propertyTaxAmount', 'balanceLabel', 'balanceAmount', 'Iban',
         'unitPostalCode', 'unitCity', 'tenancyStartDate', 'lastRentAdjustmentDate', 'rentIndexYear',
         'rentIndexLower', 'rentIndexUpper', 'rentIndexSpread', 'currentBaseRent', 'livingArea', 'currentBaseRentPerSquareMeter',

@@ -29,6 +29,10 @@ class ServiceChargeSettlementService {
     }
 
     public function listForUnit(string $userId, int $unitId, int $year): array {
+        return $this->calculateEntries($userId, $unitId, $year);
+    }
+
+    private function calculateEntries(string $userId, int $unitId, int $year, bool $includePrepaymentPeriods = false): array {
         $tenancies = $this->tenancyService->listTenancies($userId, $unitId);
         $entries = [];
         $unitCharges = $this->sumBookingsForUnit($userId, $unitId, $year);
@@ -64,12 +68,20 @@ class ServiceChargeSettlementService {
                 ];
             }
 
-            $serviceCharge = $months * (float)($tenancy->getServiceCharge() ?? 0.0);
+            $monthlyPrepayment = (float)($tenancy->getServiceCharge() ?? 0.0);
+            $serviceCharge = $months * $monthlyPrepayment;
             $entries[$key]['tenancyIds'][] = $tenancy->getId();
             $entries[$key]['periods'][] = [
                 'startDate' => $tenancy->getStartDate(),
                 'endDate' => $tenancy->getEndDate(),
             ];
+            if ($includePrepaymentPeriods) {
+                $entries[$key]['prepaymentPeriods'][] = [
+                    'startDate' => $tenancy->getStartDate(),
+                    'months' => $months,
+                    'monthlyPrepayment' => $monthlyPrepayment,
+                ];
+            }
             $entries[$key]['months'] = min(12, $entries[$key]['months'] + $monthsWithinYear);
             $entries[$key]['serviceCharge'] += $serviceCharge;
             $entries[$key]['houseFee'] += $unitCharges['houseFee'] * $chargeShare;
@@ -90,7 +102,7 @@ class ServiceChargeSettlementService {
             throw new ResourceNotFoundException($this->l10n->t('Unit not found.'));
         }
 
-        $entries = $this->listForUnit($userId, $unitId, $year);
+        $entries = $this->calculateEntries($userId, $unitId, $year, $format === 'docx');
         $entry = null;
         foreach ($entries as $candidate) {
             if ((int)$candidate['partnerId'] === $partnerId) {
@@ -114,6 +126,8 @@ class ServiceChargeSettlementService {
             $locale = $this->l10n->getLanguageCode();
             $currency = new \NumberFormatter($locale, \NumberFormatter::CURRENCY);
             $money = static fn(float $value): string => (string)$currency->formatCurrency($value, 'EUR');
+            $prepaymentBreakdown = $this->formatPrepaymentBreakdown($entry['prepaymentPeriods'], $locale, $money);
+            unset($entry['prepaymentPeriods']);
             $date = new \IntlDateFormatter($locale, \IntlDateFormatter::MEDIUM, \IntlDateFormatter::NONE);
             $balance = round((float)$entry['saldo'], 2);
             $content = $this->documentTemplates->render($userId, [
@@ -125,6 +139,7 @@ class ServiceChargeSettlementService {
                 'reportYear' => (string)$year,
                 'unitStreet' => $unit->getStreet(),
                 'prepaymentAmount' => $money((float)$entry['serviceCharge']),
+                'prepaymentBreakdown' => $prepaymentBreakdown,
                 'utilityCostAmount' => $money((float)$entry['houseFee']),
                 'propertyTaxAmount' => $money((float)$entry['propertyTax']),
                 'balanceLabel' => $balance > 0 ? $this->l10n->t('Credit') : ($balance < 0 ? $this->l10n->t('Payment due') : $this->l10n->t('Balanced')),
@@ -169,6 +184,27 @@ class ServiceChargeSettlementService {
             'documents' => $links,
             'reportPath' => $reportPath,
         ];
+    }
+
+    private function formatPrepaymentBreakdown(array $periods, string $locale, callable $money): string {
+        usort($periods, static fn(array $a, array $b): int => $a['startDate'] <=> $b['startDate']);
+
+        $rates = [];
+        foreach ($periods as $period) {
+            $last = array_key_last($rates);
+            if ($last !== null && $rates[$last]['monthlyPrepayment'] === $period['monthlyPrepayment']) {
+                $rates[$last]['months'] += $period['months'];
+            } else {
+                $rates[] = $period;
+            }
+        }
+
+        $months = new \NumberFormatter($locale, \NumberFormatter::DECIMAL);
+        $months->setAttribute(\NumberFormatter::MAX_FRACTION_DIGITS, 4);
+        return implode(', ', array_map(
+            static fn(array $rate): string => $months->format($rate['months']) . ' × ' . $money($rate['monthlyPrepayment']),
+            $rates,
+        ));
     }
 
     private function sumBookingsForUnit(string $userId, int $unitId, int $year): array {

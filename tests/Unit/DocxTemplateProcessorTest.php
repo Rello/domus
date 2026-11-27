@@ -32,6 +32,24 @@ class DocxTemplateProcessorTest extends TestCase {
         $this->expectExceptionMessage('Unknown template variable: senderName');
         $this->processor()->replaceXml($this->xml('<w:p><w:r><w:t>${senderName}</w:t></w:r></w:p>'), []);
     }
+    public function testUtilityBreakdownRendersOnItsOwnLineInATableCell(): void {
+        $xml = $this->xml(
+            '<w:tbl><w:tr><w:tc><w:p><w:r><w:t>Nebenkostenvorauszahlung</w:t></w:r></w:p>'
+            . '<w:p><w:r><w:t>${prepaymentBreakdown}</w:t></w:r></w:p></w:tc>'
+            . '<w:tc><w:p><w:r><w:t>${prepaymentAmount}</w:t></w:r></w:p></w:tc></w:tr></w:tbl>'
+        );
+        $processor = $this->processor();
+        $processor->replaceXml($xml, []);
+        $doc = new \DOMDocument();
+        self::assertTrue($doc->loadXML($processor->replaceXml($xml, [
+            'prepaymentBreakdown' => '6 × 90,00 €, 6 × 120,00 €',
+            'prepaymentAmount' => '1.260,00 €',
+        ])));
+        $paragraphs = $doc->getElementsByTagNameNS('http://schemas.openxmlformats.org/wordprocessingml/2006/main', 'p');
+        self::assertSame('Nebenkostenvorauszahlung', $paragraphs->item(0)->textContent);
+        self::assertSame('6 × 90,00 €, 6 × 120,00 €', $paragraphs->item(1)->textContent);
+        self::assertSame('1.260,00 €', $paragraphs->item(2)->textContent);
+    }
     public function testMissingIbanIsRejectedOnlyWhenUsedForGeneration(): void {
         $xml = $this->xml('<w:p><w:r><w:t>${Iban}</w:t></w:r></w:p>');
         $this->processor()->replaceXml($xml, []);

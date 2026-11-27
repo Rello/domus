@@ -79,6 +79,12 @@ scope in `PortfolioSettingsService`; file access resolves through the acting
 user's mounted files. The existing utility endpoint remains unchanged.
 Rent templates use GET/PUT `/api/settings/rent-increase-template`.
 
+Utility DOCX templates can use `${prepaymentAmount}` for the total and
+`${prepaymentBreakdown}` for the months and monthly rates in the recipient's
+settlement, such as `6 × 90,00 €, 6 × 120,00 €`. Put the breakdown on its own
+line in the template to display it below the prepayment label. Partial months
+use the same calendar proration as the total.
+
 POST `/api/tenancies/{id}/rent-increase-report` creates a DOCX linked to the unit
 and tenancy without changing the contract. `RentIncreaseReportService` reloads
 scoped records, checks active status and stale rent/area, recomputes the range and

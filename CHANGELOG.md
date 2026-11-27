@@ -8,6 +8,7 @@ SPDX-License-Identifier: AGPL-3.0-or-later
 ## Unreleased
 
 ### Added
+- Show months and monthly advance payments across tenancy periods in utility DOCX letters with `${prepaymentBreakdown}`.
 - See open and closed financial years across units in the Analytics year closing status report, with the newest years first.
 - Optionally create or select a second tenant in the tenancy creation wizard.
 - Filter contacts by name in the tenancy and owner assignment forms while keeping selected contacts checked.
