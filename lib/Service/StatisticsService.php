@@ -231,6 +231,50 @@ class StatisticsService {
                 return ['years' => $years, 'trend' => $trend, 'unitCount' => count($units), 'taxRate' => $taxRate];
         }
 
+        public function yearClosingStatus(string $userId, ?int $propertyId = null, string $role = 'landlord'): array {
+                $management = $this->permissionService->isBuildingManagement($role);
+                $units = $this->unitMapper->findByUser($userId, $management ? $propertyId : null, !$management);
+                if ($management) {
+                        $units = array_filter($units, static fn(Unit $unit) => $unit->getPropertyId() !== null);
+                }
+                if ($units === []) {
+                        return ['years' => [], 'units' => []];
+                }
+
+                $unitIds = array_map(static fn(Unit $unit) => $unit->getId(), $units);
+                $unitSet = array_fill_keys($unitIds, true);
+                $propertyIds = array_values(array_unique(array_filter(array_map(static fn(Unit $unit) => $unit->getPropertyId(), $units))));
+                $closedUnits = $this->bookingYearService->getClosedYearsForUnits(array_values($unitIds));
+                $closedProperties = $this->bookingYearService->getClosedYearsForProperties($propertyIds);
+                $tenancies = $this->tenancyService->listTenanciesByUnit($userId);
+                $bookings = [];
+                foreach ($this->bookingService->sumByAccountGrouped($userId, null, 'unit') as $row) {
+                        $unitId = (int)$row['unit_id'];
+                        if (isset($unitSet[$unitId])) {
+                                $bookings[$unitId][(int)$row['year']] = true;
+                        }
+                }
+
+                $years = [(int)date('Y') => true];
+                $rows = [];
+                foreach ($units as $unit) {
+                        $unitId = $unit->getId();
+                        $unitPropertyId = $unit->getPropertyId();
+                        $closed = ($closedUnits[$unitId] ?? []) + ($closedProperties[$unitPropertyId] ?? []);
+                        $years += $closed + array_fill_keys($this->collectYears($bookings[$unitId] ?? [], $tenancies[$unitId] ?? []), true);
+                        $rows[] = [
+                                'unitId' => $unitId,
+                                'label' => $unit->getLabel(),
+                                'propertyId' => $unitPropertyId,
+                                'closedYears' => array_keys($closed),
+                        ];
+                }
+                unset($years[0]);
+                krsort($years, SORT_NUMERIC);
+
+                return ['years' => array_keys($years), 'units' => $rows];
+        }
+
         /**
          * @param string[] $accounts
          */

@@ -7,6 +7,9 @@ SPDX-License-Identifier: AGPL-3.0-or-later
 
 ## Unreleased
 
+### Added
+- See open and closed financial years across units in the Analytics year closing status report, with the newest years first.
+
 ### Changed
 - Restrict demo content creation to the Personal workspace in both Landlord and Building Mgmt views.
 

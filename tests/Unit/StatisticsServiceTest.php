@@ -4,6 +4,7 @@
  * SPDX-License-Identifier: AGPL-3.0-or-later
  */
 namespace OCA\Domus\Tests\Unit;
+use OCA\Domus\Db\{Tenancy, Unit};
 use OCA\Domus\Service\StatisticsService;
 use PHPUnit\Framework\TestCase;
 class StatisticsServiceTest extends TestCase {
@@ -35,12 +36,63 @@ class StatisticsServiceTest extends TestCase {
         self::assertSame([100.0, -100.0, 0.0, 50.0], array_column($result['breakdown'], 'total'));
         self::assertSame([1, 1, 2, 1], array_column($result['breakdown'], 'bookingCount'));
     }
+    public function testYearClosingStatusIncludesUnitsWithoutBookingsAndBothKindsOfClosure(): void {
+        $currentYear = (int)date('Y');
+        $units = [];
+        foreach ([1 => 9, 2 => 9, 3 => null] as $id => $propertyId) {
+            $unit = new Unit();
+            $unit->setId($id);
+            $unit->setLabel('Unit ' . $id);
+            $unit->setPropertyId($propertyId);
+            $units[] = $unit;
+        }
+        $rental = new Tenancy();
+        $rental->setStartDate(($currentYear - 4) . '-01-01');
+        $rental->setEndDate(($currentYear - 4) . '-12-31');
+        $dependencies = $this->dependencies();
+        $dependencies['permissionService']->method('isBuildingManagement')->with('buildingMgmt')->willReturn(true);
+        $dependencies['unitMapper']->method('findByUser')->with('alice', null, false)->willReturn($units);
+        $dependencies['bookingYearService']->expects(self::once())->method('getClosedYearsForUnits')
+            ->with([1, 2])->willReturn([1 => [$currentYear - 2 => true]]);
+        $dependencies['bookingYearService']->expects(self::once())->method('getClosedYearsForProperties')
+            ->with([9])->willReturn([9 => [$currentYear - 1 => true]]);
+        $dependencies['tenancyService']->method('listTenanciesByUnit')->with('alice')->willReturn([1 => [$rental]]);
+        $dependencies['bookingService']->method('sumByAccountGrouped')->with('alice', null, 'unit')->willReturn([
+            ['unit_id' => 1, 'year' => $currentYear - 3, 'total' => 0],
+            ['unit_id' => 3, 'year' => $currentYear - 5, 'total' => 1],
+            ['unit_id' => 99, 'year' => $currentYear - 6, 'total' => 1],
+        ]);
+
+        $report = (new StatisticsService(...array_values($dependencies)))->yearClosingStatus('alice', null, 'buildingMgmt');
+        self::assertSame(range($currentYear, $currentYear - 4), $report['years']);
+        self::assertSame([
+            ['unitId' => 1, 'label' => 'Unit 1', 'propertyId' => 9, 'closedYears' => [$currentYear - 2, $currentYear - 1]],
+            ['unitId' => 2, 'label' => 'Unit 2', 'propertyId' => 9, 'closedYears' => [$currentYear - 1]],
+        ], $report['units']);
+    }
+
+    public function testYearClosingStatusEmptyPropertyDoesNotLoadHistory(): void {
+        $dependencies = $this->dependencies();
+        $dependencies['permissionService']->method('isBuildingManagement')->with('buildingMgmt')->willReturn(true);
+        $dependencies['unitMapper']->method('findByUser')->with('alice', 99, false)->willReturn([]);
+        $dependencies['bookingYearService']->expects(self::never())->method('getClosedYearsForUnits');
+        $dependencies['bookingService']->expects(self::never())->method('sumByAccountGrouped');
+
+        self::assertSame(['years' => [], 'units' => []],
+            (new StatisticsService(...array_values($dependencies)))->yearClosingStatus('alice', 99, 'buildingMgmt'));
+    }
+
     private function service(array $rows, array $accounts, int $propertyId, int $unitId): StatisticsService {
+        $dependencies = $this->dependencies();
+        $dependencies['bookingService']->expects(self::once())->method('sumByAccountPerYear')->with('alice', $accounts, $propertyId, $unitId)->willReturn($rows);
+        return new StatisticsService(...array_values($dependencies));
+    }
+
+    private function dependencies(): array {
         $dependencies = [];
         foreach ((new \ReflectionClass(StatisticsService::class))->getConstructor()->getParameters() as $parameter) {
             $dependencies[$parameter->getName()] = $this->createMock($parameter->getType()->getName());
         }
-        $dependencies['bookingService']->expects(self::once())->method('sumByAccountPerYear')->with('alice', $accounts, $propertyId, $unitId)->willReturn($rows);
-        return new StatisticsService(...array_values($dependencies));
+        return $dependencies;
     }
 }

@@ -23,6 +23,7 @@
             { value: 'portfolio', label: t('domus', 'Portfolio development') },
             { value: 'annual', label: t('domus', 'Annual booking breakdown') },
             { value: 'trend', label: t('domus', 'Yearly booking trend') },
+            { value: 'yearClosing', label: t('domus', 'Year closing status') },
             { value: 'custom', label: t('domus', 'Custom accounts') }
         ];
         const metrics = () => [
@@ -53,7 +54,7 @@
             element('account').value = state.account;
             element('search').value = state.search;
             bindControls();
-            showCustomAccounts();
+            showPresetControls();
             loadFilters(view);
         }
 
@@ -81,7 +82,7 @@
         function bindControls() {
             element('preset').addEventListener('change', event => {
                 state.preset = event.target.value;
-                showCustomAccounts();
+                showPresetControls();
                 updateChart();
             });
             element('account').addEventListener('change', event => {
@@ -117,16 +118,24 @@
             element('retry').addEventListener('click', () => loadFilters(view));
         }
 
-        function showCustomAccounts() {
-            element('account').closest('label').hidden = state.preset === 'portfolio' || state.preset === 'custom';
+        function showPresetControls() {
+            const yearClosing = state.preset === 'yearClosing';
+            const portfolio = state.preset === 'portfolio';
+            element('account').closest('label').hidden = portfolio || yearClosing || state.preset === 'custom';
             element('custom').hidden = state.preset !== 'custom';
-            element('portfolio-controls').hidden = state.preset !== 'portfolio';
-            element('values').classList.toggle('domus-analytics-performance', state.preset === 'portfolio');
-            element('year').closest('label').hidden = state.preset === 'portfolio';
+            element('portfolio-controls').hidden = !portfolio;
+            element('values').classList.toggle('domus-analytics-performance', portfolio);
+            element('values').classList.toggle('domus-analytics-year-closing', yearClosing);
+            element('unit').closest('label').hidden = yearClosing;
+            element('year').closest('label').hidden = portfolio || yearClosing;
             element('metric').value = state.metric;
-            element('hint').textContent = state.preset === 'portfolio'
-                ? t('domus', 'Development across all years. Rent and net profit are yearly totals. Annual net profit uses agreed rent and recorded unit costs after estimated taxes. Profitability divides this profit by current acquisition costs. Property-level postings are excluded.')
-                : t('domus', 'Recorded bookings only. Each account shows its own postings; parent accounts do not include child accounts.');
+            if (yearClosing) {
+                element('hint').innerHTML = yearClosingIcon(false, true) + ' · ' + yearClosingIcon(true, true);
+            } else {
+                element('hint').textContent = portfolio
+                    ? t('domus', 'Development across all years. Rent and net profit are yearly totals. Annual net profit uses agreed rent and recorded unit costs after estimated taxes. Profitability divides this profit by current acquisition costs. Property-level postings are excluded.')
+                    : t('domus', 'Recorded bookings only. Each account shows its own postings; parent accounts do not include child accounts.');
+            }
             searchAccounts();
         }
 
@@ -180,7 +189,7 @@
                     ++requestId;
                     data = null;
                     clearResults();
-                    element('status').textContent = t('domus', 'Could not load the unit and property filters. Retry to view bookings.');
+                    element('status').textContent = t('domus', 'Could not load the unit and property filters. Please retry.');
                     element('retry').hidden = false;
                 });
         }
@@ -202,6 +211,10 @@
             element('year').disabled = true;
             if (state.preset === 'portfolio') {
                 loadPortfolio(currentRequest, requestView);
+                return;
+            }
+            if (state.preset === 'yearClosing') {
+                loadYearClosingStatus(currentRequest, requestView);
                 return;
             }
             const accounts = getSelectedAccounts();
@@ -241,6 +254,59 @@
                     element('status').textContent = t('domus', 'Could not load portfolio development. Please retry.');
                     element('retry').hidden = false;
                 });
+        }
+
+        async function loadYearClosingStatus(currentRequest, requestView) {
+            element('status').textContent = t('domus', 'Loading…');
+            try {
+                const result = await Domus.Api.getYearClosingStatus(state.propertyId);
+                if (!requestView.isCurrent() || currentRequest !== requestId || !element('status')) return;
+                if (!Array.isArray(result?.years) || !Array.isArray(result.units)) throw new Error('Invalid year closing response');
+                data = result;
+                draw();
+            } catch {
+                if (!requestView.isCurrent() || currentRequest !== requestId || !element('status')) return;
+                data = null;
+                clearResults();
+                element('status').textContent = t('domus', 'Could not load year closing status. Please retry.');
+                element('retry').hidden = false;
+            }
+        }
+
+        function yearClosingIcon(closed, withLabel = false) {
+            const label = escape(closed ? t('domus', 'Closed') : t('domus', 'Open'));
+            const icon = '<span class="domus-year-closing-icon ' + (closed ? 'domus-year-closing-closed' : 'domus-year-closing-open') + '"';
+            return withLabel
+                ? icon + ' aria-hidden="true">' + (closed ? '✓' : '○') + '</span> ' + label
+                : icon + ' role="img" aria-label="' + label + '" title="' + label + '">' + (closed ? '✓' : '○') + '</span>';
+        }
+
+        function drawYearClosingStatus() {
+            const years = data.years;
+            updateContext(years.length > 1 ? [years[years.length - 1], years[0]] : years);
+            if (!data.units.length) {
+                element('status').textContent = t('domus', 'No units available for this scope.');
+                return;
+            }
+
+            const labels = new Map(properties.map(property => [String(property.id), property.name]));
+            const rows = data.units.map(unit => ({
+                ...unit,
+                name: [unit.label || String(unit.unitId), labels.get(String(unit.propertyId))].filter(Boolean).join(' · ')
+            })).sort((a, b) => a.name.localeCompare(b.name, undefined, {numeric: true}));
+            const openIcon = yearClosingIcon(false);
+            const closedIcon = yearClosingIcon(true);
+            const table = Domus.UI.buildTable([t('domus', 'Unit'), ...years], rows.map(unit => {
+                const closedYears = new Set(unit.closedYears);
+                return {
+                    cells: [{content: escape(unit.name), rowHeader: true}, ...years.map(year => closedYears.has(year) ? closedIcon : openIcon)],
+                    dataset: {navigate: 'unitDetail', args: unit.unitId}
+                };
+            }), {wrapPanel: false});
+            element('values').setAttribute('aria-label', t('domus', 'Year closing status'));
+            element('values').innerHTML = '<details open><summary>' + escape(t('domus', 'Details by unit and year')) + '</summary>' + table + '</details>';
+            element('status').textContent = '';
+            Domus.UI.bindRowNavigation();
         }
 
         function drawPortfolio() {
@@ -302,8 +368,9 @@
         function updateContext(years = []) {
             const property = element('property');
             const unit = element('unit');
-            const scope = [property?.selectedOptions[0]?.textContent, unit?.selectedOptions[0]?.textContent].filter(Boolean);
-            if (state.preset === 'portfolio' && !years.length) years = [t('domus', 'All years')];
+            const unitScope = state.preset === 'yearClosing' ? t('domus', 'All units') : unit?.selectedOptions[0]?.textContent;
+            const scope = [property?.selectedOptions[0]?.textContent, unitScope].filter(Boolean);
+            if ((state.preset === 'portfolio' || state.preset === 'yearClosing') && !years.length) years = [t('domus', 'All years')];
             const period = years.length ? years.join(' – ') : (data ? t('domus', 'No booking years') : state.year || (state.preset === 'annual' ? t('domus', 'Latest year with bookings') : t('domus', 'All booking years')));
             element('context').textContent = [presets().find(p => p.value === state.preset).label, ...scope, period].join(' · ');
         }
@@ -313,6 +380,10 @@
             clearResults();
             if (state.preset === 'portfolio') {
                 drawPortfolio();
+                return;
+            }
+            if (state.preset === 'yearClosing') {
+                drawYearClosingStatus();
                 return;
             }
             element('values').setAttribute('aria-label', t('domus', 'Booking totals'));

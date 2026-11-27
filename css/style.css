@@ -5680,6 +5680,21 @@ a.domus-back-button:hover { text-decoration: underline; background: transparent;
 .domus-analytics-performance > table { min-width: 740px; }
 .domus-analytics-performance > table td { white-space: nowrap; }
 .domus-analytics-performance > table caption { text-align: start; }
+.domus-analytics-year-closing .domus-table td,
+.domus-analytics-year-closing .domus-table thead th:not(:first-child) {
+    min-width: 3.5rem;
+    text-align: center;
+}
+.domus-analytics-year-closing .domus-table th:first-child {
+    position: sticky;
+    inset-inline-start: 0;
+    min-width: 8rem;
+    max-width: 14rem;
+    background: var(--color-main-background, #fff);
+}
+.domus-year-closing-icon { font-weight: bold; }
+.domus-year-closing-open { color: var(--color-warning-text, #7a5700); }
+.domus-year-closing-closed { color: var(--color-success-text, #137333); }
 .domus-analytics-filter[hidden] { display: none; }
 
 /* Year closing completion checks. */

@@ -77,6 +77,13 @@ class StatisticsController extends Controller {
         ));
     }
 
+    #[NoAdminRequired]
+    public function yearClosingStatus(?int $propertyId = null): DataResponse {
+        return new DataResponse($this->statisticsService->yearClosingStatus(
+            $this->getUserId(), $propertyId, $this->getRole(),
+        ));
+    }
+
     private function getUserId(): string {
         return $this->managementContext->managementUserId();
     }

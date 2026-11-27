@@ -231,5 +231,56 @@ const { chromium } = require('playwright');
         assert.equal(await page.locator('#domus-analytics-portfolio-controls').isVisible(), false);
         assert.equal(await page.locator('#domus-analytics-year').isVisible(), true);
         console.log('PASS development retry, empty scope, stale responses and booking year selector restoration');
+
+        const closingRequests = [];
+        let closingFailure = false;
+        const closingYears = [2025, 2024, 2023, 2022, 2021, 2020, 2019, 2018];
+        await page.route('**/apps/domus/api/statistics/year-closing-status*', async route => {
+            const propertyId = new URL(route.request().url()).searchParams.get('propertyId');
+            closingRequests.push({propertyId, params: new URL(route.request().url()).search});
+            if (closingFailure) {
+                await route.fulfill({status: 500, body: 'Fixture failure'});
+                return;
+            }
+            const units = [
+                {unitId: 1, label: 'Unit one', propertyId: 2, closedYears: [2018, 2024]},
+                {unitId: 3, label: 'Unit three', propertyId: 4, closedYears: []}
+            ].filter(unit => !propertyId || String(unit.propertyId) === propertyId);
+            await route.fulfill({json: {years: closingYears, units}});
+        });
+        await page.locator('#domus-analytics-unit').selectOption('1');
+        await page.getByLabel('View', {exact: true}).selectOption({label: 'Year closing status'});
+        const closingReport = page.getByRole('region', {name: 'Year closing status'});
+        const unitRows = closingReport.locator('tbody tr');
+        await unitRows.first().waitFor();
+        assert.deepEqual(closingRequests.at(-1), {propertyId: null, params: ''});
+        assert.deepEqual(await closingReport.getByRole('columnheader').allTextContents(), ['Unit', ...closingYears.map(String)]);
+        assert.deepEqual(await closingReport.getByRole('rowheader').allTextContents(), ['Unit one · Property two', 'Unit three · Property four']);
+        assert.equal(await unitRows.first().getByRole('cell').first().getByRole('img', {name: 'Open'}).count(), 1);
+        assert.equal(await unitRows.first().getByRole('cell').nth(1).getByRole('img', {name: 'Closed'}).count(), 1);
+        assert.equal(await unitRows.first().getByRole('cell').last().getByRole('img', {name: 'Closed'}).count(), 1);
+        assert.equal(await unitRows.last().getByRole('img', {name: 'Open'}).count(), closingYears.length);
+        assert.match(await unitRows.first().getByRole('link').getAttribute('href'), /unit/);
+        assert.equal(await page.locator('#domus-analytics-unit').isVisible(), false);
+        assert.equal(await page.locator('#domus-analytics-year').isVisible(), false);
+        assert.equal(await page.locator('canvas').isVisible(), false);
+        await closingReport.getByText('Details by unit and year', {exact: true}).press('Space');
+        assert.equal(await unitRows.first().isVisible(), false);
+        await closingReport.getByText('Details by unit and year', {exact: true}).press('Space');
+        assert.equal(await unitRows.first().isVisible(), true);
+        await page.setViewportSize({width: 390, height: 844});
+        assert.equal(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth), true);
+        assert.equal(await closingReport.evaluate(region => region.scrollWidth > region.clientWidth), true);
+
+        closingFailure = true;
+        await page.locator('#domus-analytics-property').selectOption('4');
+        await page.getByRole('button', {name: 'Retry', exact: true}).waitFor();
+        assert.match(await page.locator('#domus-analytics-status').innerText(), /Could not load year closing status/);
+        closingFailure = false;
+        await page.getByRole('button', {name: 'Retry', exact: true}).click();
+        await unitRows.first().waitFor();
+        assert.deepEqual(closingRequests.at(-1), {propertyId: '4', params: '?propertyId=4'});
+        assert.deepEqual(await closingReport.getByRole('rowheader').allTextContents(), ['Unit three · Property four']);
+        console.log('PASS year closing drilldown, open and closed icons, property filtering, retry and phone layout');
     } finally { await browser.close(); }
 })().catch(error => { console.error(error); process.exitCode = 1; });

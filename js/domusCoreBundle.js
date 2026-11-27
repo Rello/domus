@@ -572,6 +572,8 @@
                 });
                 return request('GET', buildUrl('/statistics/portfolio-performance', params));
             },
+            getYearClosingStatus: propertyId => request('GET', buildUrl('/statistics/year-closing-status',
+                appendFilters(new URLSearchParams(), {propertyId}))),
             getAccountTotals: (accounts = [], filters = {}) => {
                 const params = new URLSearchParams();
                 const list = (accounts || []).filter(account => account !== undefined && account !== null && account !== '');
