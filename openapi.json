@@ -3,17 +3,11 @@
   "info": {
     "title": "Domus OCS API",
     "version": "1.0.0",
-    "description": "Read-only unit master data and existing annual revenue calculations. Authenticate with a Nextcloud account and app password. Send Accept: application/json and OCS-APIRequest: true. Uses existing Personal/Team permissions. Monetary values follow the current EUR UI convention. Revenue reuses the UI calculations, not reconciled cash flow. Missing expenses are not proof of no expenses; current-year rent may include future months. Loan principal, remaining debt and market valuations must be supplied by consumers.",
+    "description": "Read-only unit master data and existing annual revenue calculations. Authenticate with a Nextcloud account and app password. Send Accept: application/json and OCS-APIRequest: true. Uses existing Personal/Team permissions. Monetary values follow the current EUR UI convention. Revenue reuses the UI calculations, not reconciled cash flow. Missing expenses are not proof of no expenses; current-year rent may include future months. Loan principal, remaining debt and market valuations must be supplied by consumers. For subdirectory installations, prepend the Nextcloud installation path to each endpoint.",
     "license": {
       "name": "AGPL-3.0-or-later"
     }
   },
-  "servers": [
-    {
-      "url": "/ocs/v2.php/apps/domus",
-      "description": "For subdirectory installations, prepend the Nextcloud installation path."
-    }
-  ],
   "security": [
     {
       "basic_auth": []
@@ -26,7 +20,7 @@
     }
   ],
   "paths": {
-    "/api/v1/units": {
+    "/ocs/v2.php/apps/domus/api/v1/units": {
       "get": {
         "operationId": "ocs-units",
         "summary": "List unit master data",
@@ -133,7 +127,7 @@
         }
       }
     },
-    "/api/v1/units/{id}/revenue": {
+    "/ocs/v2.php/apps/domus/api/v1/units/{id}/revenue": {
       "get": {
         "operationId": "ocs-revenue",
         "summary": "Get the existing annual revenue table",

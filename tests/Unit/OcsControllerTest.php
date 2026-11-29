@@ -105,8 +105,11 @@ class OcsControllerTest extends TestCase {
         $schema = $this->schema();
         $routes = require dirname(__DIR__, 2) . '/appinfo/routes.php';
         self::assertCount(2, $routes['ocs']);
+        self::assertArrayNotHasKey('servers', $schema);
         foreach ($routes['ocs'] as $route) {
-            self::assertArrayHasKey(strtolower($route['verb']), $schema['paths'][$route['url']]);
+            $openApiPath = '/ocs/v2.php/apps/domus' . $route['url'];
+            self::assertArrayHasKey($openApiPath, $schema['paths']);
+            self::assertArrayHasKey(strtolower($route['verb']), $schema['paths'][$openApiPath]);
         }
         $expected = array_column(StatisticCalculations::unitRevenue(), 'key');
         $expected[] = 'isProvisional';
